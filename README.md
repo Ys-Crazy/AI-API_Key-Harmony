@@ -65,7 +65,7 @@
 
 Web 组件还开启了：`javaScriptAccess(true)`、`domStorageAccess(true)`、`databaseAccess(true)`、`fileAccess(true)`、`mixedMode(MixedMode.All)`、`cacheMode(CacheMode.None)`；返回键在 WebView 可后退时执行后退，否则交回系统。
 
-### 3. 对 `app.js` 的唯一一处最小兼容改动（已写入 rawfile）
+### 3. 对 `app.js` 的兼容改动（已写入 rawfile）
 
 原 `exportData()` 假定 `exportJson` **同步**返回 JSON 字符串，而 HarmonyOS 的系统文件保存对话框只能异步返回，因此 `exportData()` 中 `window.Native.exportJson` 分支改为**同时兼容同步字符串和 Promise**：
 
@@ -73,7 +73,7 @@ Web 组件还开启了：`javaScriptAccess(true)`、`domStorageAccess(true)`、`
 - HarmonyOS 返回 Promise 时，等保存结果再 toast 和关闭弹层；
 - 导出失败或用户取消时，沿用原逻辑：提示失败并把备份 JSON 复制到剪贴板兜底（避免密钥备份丢失）。
 
-`assets/www` 其余文件（`index.html`、`app.css`、`manifest.webmanifest`、`icons/*`）与源仓库逐字节一致；仅 `app.js` 的上述分支有改动。
+除上述兼容分支外，`index.html`、`app.css`、`app.js` 还做了“沉浸式全屏 + 底栏上滑隐藏”的样式与交互调整（见第 5 节），`manifest.webmanifest`、`icons/*` 与源仓库逐字节一致。
 
 ### 4. 图标与资源
 
@@ -81,11 +81,18 @@ Web 组件还开启了：`javaScriptAccess(true)`、`domStorageAccess(true)`、`
 - `entry/src/main/resources/base/media/icon.png`、`startIcon.png` 取自源仓库 `icons/icon-192.png`。
 - 资源字符串 `AI密钥管家`、页面配置 `pages/Index`、启动窗口背景色 `#EEF4FF`。
 
+### 5. 沉浸式全屏与底部工具栏上滑隐藏（2026-12-29 更新）
+
+- **`EntryAbility.ets`**：`onWindowStageCreate` 里取 `windowStage.getMainWindowSync()`，调用 `setWindowLayoutFullScreen(true)` 让页面铺满整屏，并用 `setWindowSystemBarProperties` 把状态栏、底部手势条背景都设为透明（`#00000000`），图标/文字用深色 `#1C1F2E`。
+- **`Index.ets`**：根 `Column` 与 `Web` 都加了 `.expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])`，让 ArkWeb 真正画到状态栏和手势条下面；通过 `getWindowAvoidArea(TYPE_SYSTEM / TYPE_NAVIGATION_INDICATOR)` 读取安全区高度，在 `onPageEnd` / `onAreaChange` 时用 `runJavaScript` 调用页面的 `window.__setSafeArea(top, bottom)`（单位 vp = 网页 CSS px）。
+- **`app.css`**：`--safe-top` / `--safe-bottom` 优先使用 ArkTS 注入的值（浏览器里退回 `env(safe-area-inset-*)`）；顶栏 `#head` 用 `--safe-top` 留出状态栏/挖孔高度，但页面背景渐变 `#bg` 铺满到屏幕最顶/最底；删除了底部原来那条发白的 `body:after` 固定渐变遮罩；底部悬浮胶囊 `#tabs` 的 `bottom` 用 `--safe-bottom`。
+- **底部工具栏隐藏/弹出**：所有可滚动视图（`.page` 三个分页与 `#detail` 详情）监听 `scroll` —— 手指上滑（`scrollTop` 增大超过 6px 且位置 > 40px）时给 `#tabs` 加 `.nav-hidden`，以 `translateY(calc(115% + var(--safe-bottom)))` + 淡出平滑收起；手指下拉（`scrollTop` 减小超过 6px）或回到顶部（`scrollTop <= 24`）时移除 `.nav-hidden` 弹回；切换 Tab、打开/关闭详情时也会重置，避免底栏卡在隐藏状态。
+
 ---
 
 ## 四、需要知道的限制与排查
 
-- **本地构建已验证**：使用与工作流相同的 HarmonyOS CLI 工具 `6.0.0.858`（API 20 SDK，hvigor 6.0.6、ohpm 5.3.2）+ OpenJDK 17，执行 `ohpm install --all` 和 `hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon` 构建成功，产出未签名包 `entry-default-unsigned.hap`（约 243 KB）；只有一条 `getContext` 已弃用的编译警告，不影响构建。
+- **本地构建已验证**：使用与工作流相同的 HarmonyOS CLI 工具 `6.0.0.858`（API 20 SDK，hvigor 6.0.6、ohpm 5.3.2）+ OpenJDK 17，执行 `ohpm install --all` 和 `hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon` 构建成功，产出未签名包 `entry-default-unsigned.hap`（约 256 KB）；只有 `getContext` 已弃用的编译警告，不影响构建。
 - **真机运行未验证**：当前环境没有 HarmonyOS 设备，网页加载、`crypto.subtle`、剪贴板、系统文件选择器与实际 API 请求的运行时表现需要安装后实测。如果 Actions 首次运行遇到 SDK 小版本差异（例如 `modelVersion` 或 `targetSdkVersion` 校验提示），按日志把 `hvigor/hvigor-config.json5` 与 `oh-package.json5` 的 `modelVersion` 改成对应 SDK 版本即可（例如换用 6.1.1.280 时改成 `6.1.1`）。
 - **导出对话框的 Promise 桥接**依赖 ArkWeb 对“方法返回 Promise”的支持（官方文档支持将 Promise 作为返回值传给前端）。如果个别 SDK 版本行为不同，`app.js` 已保留剪贴板兜底：会提示“文件写入失败，已复制全部备份 JSON”，此时把剪贴板内容自行保存为 `.json` 也能完成备份。
 - **剪贴板**：ArkWeb 中 `navigator.clipboard` 在某些设备上可能不可用；`app.js` 自带 `document.execCommand('copy')` 兜底，极端情况下长按手动复制。

@@ -19,9 +19,13 @@
   --tab-x:0px;
   --ease-spring:cubic-bezier(.34,1.56,.64,1);
   --ease-out:cubic-bezier(.22,.8,.3,1);
+  /* 安全区：优先用 ArkTS 注入的 vp/CSS px 值（沉浸式全屏时 env() 可能为 0），浏览器里退回 env() */
+  --safe-top:env(safe-area-inset-top,0px);
+  --safe-bottom:env(safe-area-inset-bottom,0px);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;overflow:hidden;color:var(--ink);
+  background:#eef4ff;
   font:400 15px/1.5 -apple-system,"SF Pro Text","Noto Sans CJK SC","Source Han Sans SC",Roboto,"Segoe UI",sans-serif;
   overscroll-behavior:none;-webkit-font-smoothing:antialiased}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -39,8 +43,8 @@ button{cursor:pointer}
 
 /* ---------- 顶栏 ---------- */
 #head{flex:0 0 auto;display:flex;align-items:flex-end;gap:12px;
-  padding:calc(14px + env(safe-area-inset-top)) 20px 6px;transition:padding .28s var(--ease-out)}
-#head.slim{padding-top:calc(6px + env(safe-area-inset-top))}
+  padding:calc(12px + var(--safe-top)) 20px 6px;transition:padding .28s var(--ease-out)}
+#head.slim{padding-top:calc(6px + var(--safe-top))}
 #head.slim h1{font-size:21px}
 .titles{flex:1;min-width:0}
 #title{margin:0;font-size:30px;font-weight:800;letter-spacing:-.4px;transition:font-size .28s var(--ease-out);
@@ -56,10 +60,10 @@ button{cursor:pointer}
 #main{position:relative;flex:1;min-height:0;overflow:hidden;padding:0}
 #pager{display:flex;height:100%;width:calc(100% * var(--tabs,3));transform:translate3d(0,0,0);will-change:transform}
 .page{width:calc(100% / var(--tabs,3));height:100%;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;
-  padding:4px 16px calc(var(--tab-h) + 46px + env(safe-area-inset-bottom));scrollbar-width:none}
+  padding:4px 16px calc(var(--tab-h) + 46px + var(--safe-bottom));scrollbar-width:none}
 .page::-webkit-scrollbar,#detail::-webkit-scrollbar,.sheet::-webkit-scrollbar{display:none}
 #detail{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
-  padding:4px 16px calc(var(--tab-h) + 46px + env(safe-area-inset-bottom));
+  padding:4px 16px calc(var(--tab-h) + 46px + var(--safe-bottom));
   animation:viewIn .22s var(--ease-out);background:transparent;scrollbar-width:none}
 #detail[hidden]{display:none!important}
 body.detail-open #pager{visibility:hidden}
@@ -230,28 +234,28 @@ svg.ic.lg{width:20px;height:20px}
 
 /* ---------- 底部液态玻璃 Tab ---------- */
 #tabs{position:fixed;z-index:20;left:12px;right:12px;
-  bottom:calc(10px + env(safe-area-inset-bottom));
+  bottom:calc(10px + var(--safe-bottom));
   height:var(--tab-h);display:flex;align-items:center;padding:6px;
   border-radius:26px;isolation:isolate;transform:translateX(var(--tab-x));
   background:linear-gradient(180deg,rgba(255,255,255,.97),rgba(255,255,255,.9));
   border:1px solid rgba(255,255,255,.82);
   box-shadow:0 14px 34px rgba(23,32,64,.16),inset 0 1px 0 rgba(255,255,255,.95),inset 0 -1px 0 rgba(23,32,64,.05);
   backdrop-filter:blur(26px) saturate(200%);-webkit-backdrop-filter:blur(26px) saturate(200%);
-  transition:height .3s var(--ease-out),transform .3s var(--ease-out),left .3s,right .3s,border-radius .3s,opacity .3s}
+  transition:height .3s var(--ease-out),transform .32s var(--ease-out),left .3s,right .3s,border-radius .3s,opacity .26s ease}
 #tabs:before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
   background:linear-gradient(115deg,rgba(255,255,255,.85),rgba(255,255,255,0) 42%,rgba(255,255,255,.35) 100%);opacity:.9}
 #tabs:after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:1;opacity:0;
   background:radial-gradient(130px circle at var(--hx,50%) var(--hy,50%),rgba(110,150,255,.34),rgba(255,255,255,0) 62%);
   transition:opacity .22s var(--ease-out)}
 #tabs.hover:after{opacity:1}
-body:after{content:"";position:fixed;left:0;right:0;bottom:0;z-index:19;pointer-events:none;
-  height:calc(var(--tab-h) + 38px + env(safe-area-inset-bottom));
-  background:linear-gradient(180deg,rgba(255,255,255,0),rgba(255,255,255,.99));
-  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
-  -webkit-mask-image:linear-gradient(180deg,transparent 0,#000 55%);mask-image:linear-gradient(180deg,transparent 0,#000 55%)}
 #tabs.shrink{height:56px;left:26px;right:26px;border-radius:24px;
   transform:translateX(var(--tab-x)) translateY(3px) scale(.985);opacity:.94}
 #tabs.shrink .tab span{opacity:.75;font-size:10px}
+/* 上滑（列表向下滚动）时隐藏底部工具栏，下拉时弹回；必须放在 .shrink 之后以覆盖其 transform/opacity */
+#tabs.nav-hidden{
+  transform:translateX(var(--tab-x)) translateY(calc(115% + var(--safe-bottom)));
+  opacity:0;pointer-events:none;
+  transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .2s ease,height .3s var(--ease-out),left .3s,right .3s,border-radius .3s}
 .tab{position:relative;z-index:2;flex:1;height:100%;border:0;background:transparent;font:inherit;
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
   color:var(--dim);transition:color .22s var(--ease-out)}
@@ -279,8 +283,8 @@ body:after{content:"";position:fixed;left:0;right:0;bottom:0;z-index:19;pointer-
 /* ---------- 表单 / 弹出层 ---------- */
 .mask{position:fixed;inset:0;z-index:30;background:rgba(14,20,38,.32);opacity:0;pointer-events:none;transition:.24s}
 .mask.show{opacity:1;pointer-events:auto}
-.sheet{position:absolute;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));
-  border-radius:26px;padding:16px 18px calc(18px + env(safe-area-inset-bottom));
+.sheet{position:absolute;left:10px;right:10px;bottom:calc(10px + var(--safe-bottom));
+  border-radius:26px;padding:16px 18px calc(18px + var(--safe-bottom));
   background:rgba(255,255,255,.94);
   backdrop-filter:blur(26px) saturate(180%);-webkit-backdrop-filter:blur(26px) saturate(180%);
   border:1px solid rgba(255,255,255,.9);box-shadow:0 24px 60px rgba(23,32,64,.28);
@@ -353,13 +357,13 @@ select.inp{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns
 @keyframes tipBob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
 
 /* ---------- Toast / 错误条 ---------- */
-#toast{position:fixed;z-index:40;left:50%;bottom:calc(var(--tab-h) + 34px + env(safe-area-inset-bottom));
+#toast{position:fixed;z-index:40;left:50%;bottom:calc(var(--tab-h) + 34px + var(--safe-bottom));
   transform:translate(-50%,14px);opacity:0;pointer-events:none;max-width:72vw;text-align:center;
   padding:9px 15px;border-radius:16px;font-size:12.5px;line-height:1.45;font-weight:600;color:#fff;
   background:rgba(24,30,48,.9);box-shadow:0 10px 26px rgba(0,0,0,.22);transition:.26s var(--ease-out)}
 #toast.show{transform:translate(-50%,0);opacity:1;pointer-events:auto}
 #toast.err{background:rgba(197,58,58,.94)}
-#errbar{position:fixed;z-index:41;left:12px;right:12px;bottom:calc(var(--tab-h) + 30px + env(safe-area-inset-bottom));
+#errbar{position:fixed;z-index:41;left:12px;right:12px;bottom:calc(var(--tab-h) + 30px + var(--safe-bottom));
   padding:10px 14px;border-radius:14px;font-size:12px;color:#fff;background:rgba(197,58,58,.94);
   box-shadow:0 10px 24px rgba(197,58,58,.28);transform:translateY(12px);opacity:0;transition:.24s;pointer-events:none}
 #errbar.show{transform:none;opacity:1;pointer-events:auto}
@@ -373,7 +377,6 @@ select.inp{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns
   #app{width:430px;margin:0 auto;box-shadow:0 0 0 1px rgba(255,255,255,.7)}
   #tabs{left:50%;right:auto;width:406px}
   #tabs.shrink{left:50%;right:auto;width:378px}
-  body:after{left:50%;transform:translateX(-50%);width:430px}
   .sheet{left:50%;right:auto;width:410px}
   #errbar{left:50%;transform:translateX(-50%) translateY(12px);width:406px}
   #errbar.show{transform:translateX(-50%)}

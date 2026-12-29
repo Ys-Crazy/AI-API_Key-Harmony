@@ -41,6 +41,20 @@
   var main, pager, detail, pill, tabsEl, head, titleEl, subEl, topAction, mask, sheet, toastEl, errEl;
   var pageW = 0, tabW = 0, drag = { on: false, axis: '', sx: 0, sy: 0, dx: 0, startTab: 0 };
   var encKeyPromise = null;
+  var lastScrollTop = 0;
+
+  /* 原生（ArkTS）注入的安全区高度（单位 vp，等于网页 CSS px）：
+     沉浸式全屏下给顶栏和底部悬浮 Tab 留出避让空间，背景渐变仍然铺满到屏幕边缘 */
+  window.__setSafeArea = function (top, bottom) {
+    var root = document.documentElement;
+    if (!root) return;
+    var t = Number(top), b = Number(bottom);
+    if (!isFinite(t) || t < 0) t = 0;
+    if (!isFinite(b) || b < 0) b = 0;
+    root.style.setProperty('--safe-top', t + 'px');
+    root.style.setProperty('--safe-bottom', b + 'px');
+    positionBackupTip();
+  };
 
   /* ---------------- 基础工具 ---------------- */
   function esc(s) {
@@ -558,6 +572,7 @@
     var pages = document.querySelectorAll('.page');
     if (pages[i]) pages[i].scrollTop = 0;
     head.classList.remove('slim'); tabsEl.classList.remove('shrink');
+    resetNavState();
     positionBackupTip();
   }
 
@@ -757,6 +772,25 @@
       (cards || '<div class="empty"><b>暂无日志记录</b>点击密钥卡片上的「测试」或「调用」即可生成日志</div>');
   }
   /* ---------------- 首页「本地加密」悬浮备份提示 ---------------- */
+  /* 底部工具栏：列表上滑（scrollTop 增大）时平滑隐藏，下拉（scrollTop 减小）或回到顶部时弹出 */
+  function resetNavState() {
+    lastScrollTop = 0;
+    if (tabsEl) tabsEl.classList.remove('nav-hidden');
+  }
+  function handleScrollableScroll(el, withTip) {
+    var st = el.scrollTop;
+    var dy = st - lastScrollTop;
+    lastScrollTop = st;
+    var slim = st > 28;
+    head.classList.toggle('slim', slim);
+    tabsEl.classList.toggle('shrink', slim);
+    if (st <= 24 || dy < -6) {
+      tabsEl.classList.remove('nav-hidden');
+    } else if (dy > 6 && st > 40) {
+      tabsEl.classList.add('nav-hidden');
+    }
+    if (withTip) positionBackupTip();
+  }
   function positionBackupTip() {
     var tip = $('#backupTip');
     if (!tip) return;
@@ -790,6 +824,7 @@
     detail.hidden = false;
     renderDetail();
     detail.scrollTop = 0;
+    resetNavState();
     closeSheet();
     positionBackupTip();
   }
@@ -797,6 +832,7 @@
     state.detailId = null;
     document.body.classList.remove('detail-open');
     detail.hidden = true;
+    resetNavState();
     positionBackupTip();
   }
   function renderDetail() {
@@ -1337,18 +1373,13 @@
     for (var i = 0; i < pages.length; i++) {
       (function (pg) {
         pg.addEventListener('scroll', function () {
-          var slim = pg.scrollTop > 28;
-          head.classList.toggle('slim', slim);
-          tabsEl.classList.toggle('shrink', slim);
-          positionBackupTip();
+          handleScrollableScroll(pg, true);
         }, { passive: true });
       })(pages[i]);
     }
     window.addEventListener('resize', positionBackupTip);
     detail.addEventListener('scroll', function () {
-      var slim = detail.scrollTop > 28;
-      head.classList.toggle('slim', slim);
-      tabsEl.classList.toggle('shrink', slim);
+      handleScrollableScroll(detail, false);
     }, { passive: true });
 
     /* 横向跟手拖拽切页 */

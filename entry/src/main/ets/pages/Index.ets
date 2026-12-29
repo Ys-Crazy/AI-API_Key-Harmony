@@ -3,6 +3,7 @@ import { http } from '@kit.NetworkKit';
 import { picker, fileIo, fileUri } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -382,10 +383,56 @@ struct Index {
   controller: webview.WebviewController = new webview.WebviewController();
   bridge: NativeBridge = new NativeBridge();
   appContext: common.UIAbilityContext | null = null;
+  mainWindow: window.Window | null = null;
 
   aboutToAppear(): void {
     this.appContext = getContext(this) as common.UIAbilityContext;
     initNativeBridge(this.appContext, this.controller);
+    this.initMainWindow();
+  }
+
+  initMainWindow(): void {
+    const ctx: common.UIAbilityContext | null = this.appContext;
+    if (ctx === null) {
+      return;
+    }
+    try {
+      window.getLastWindow(ctx).then((win: window.Window) => {
+        this.mainWindow = win;
+        this.updateSafeArea();
+      }).catch((err: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'getLastWindow failed: %{public}s', JSON.stringify(err));
+      });
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'getLastWindow exception: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  /**
+   * 把状态栏（挖孔区）和底部手势指示条的高度（vp，等于网页 CSS px）注入页面：
+   * 页面用 CSS 变量 --safe-top / --safe-bottom 给顶栏和底部悬浮 Tab 留出避让空间，
+   * 但背景渐变仍然铺满整个屏幕（含状态栏与手势条区域），实现无白边的沉浸式全屏。
+   */
+  updateSafeArea(): void {
+    const win: window.Window | null = this.mainWindow;
+    if (win === null) {
+      return;
+    }
+    try {
+      const statusArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const indicatorArea: window.AvoidArea =
+        win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      const ui = this.getUIContext();
+      const topVp: number = Math.round(ui.px2vp(statusArea.topRect.height));
+      let bottomVp: number = Math.round(ui.px2vp(indicatorArea.bottomRect.height));
+      if (bottomVp <= 0) {
+        bottomVp = Math.round(ui.px2vp(statusArea.bottomRect.height));
+      }
+      callJs('window.__setSafeArea && window.__setSafeArea(' + topVp + ',' + bottomVp + ')');
+      hilog.info(DOMAIN, TAG, 'safe area pushed: top=%{public}d vp bottom=%{public}d vp', topVp, bottomVp);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'updateSafeArea failed: %{public}s', JSON.stringify(err));
+    }
   }
 
   aboutToDisappear(): void {
@@ -543,9 +590,26 @@ struct Index {
           const requestUrl: string = event.request.getRequestUrl();
           return this.buildLocalResponse(requestUrl);
         })
+        .onPageEnd(() => {
+          this.updateSafeArea();
+          setTimeout(() => {
+            this.updateSafeArea();
+          }, 120);
+          setTimeout(() => {
+            this.updateSafeArea();
+          }, 450);
+        })
+        .onAreaChange(() => {
+          this.updateSafeArea();
+          setTimeout(() => {
+            this.updateSafeArea();
+          }, 120);
+        })
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     }
     .width('100%')
     .height('100%')
     .backgroundColor('#EEF4FF')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }
