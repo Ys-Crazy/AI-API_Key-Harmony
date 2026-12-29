@@ -7,7 +7,7 @@ on:
       - main
 
 permissions:
-  contents: 
+  contents: write
 
 concurrency:
   group: build-hap-${{ github.ref }}
@@ -73,10 +73,11 @@ jobs:
           path: entry/build/default/outputs/default/*.hap
           if-no-files-found: error
           retention-days: 30
+
       - name: Publish GitHub Release
-    uses: softprops/action-gh-release@v2
-    with:
-      tag_name: build-${{ github.run_number }}
-      name: AI密钥管家 HarmonyOS Build #${{ github.run_number }}
-      make_latest: "true"
-      files: entry/build/default/outputs/default/*.hap
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: AI密钥管家 HarmonyOS Build #${{ github.run_number }}
+          make_latest: "true"
+          files: entry/build/default/outputs/default/*.hap
