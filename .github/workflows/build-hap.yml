@@ -1,0 +1,75 @@
+name: Build HarmonyOS HAP
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-hap-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned HAP
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup HarmonyOS command line tools
+        uses: ErBWs/setup-ohos@v2
+        with:
+          version: 6.0.0.858
+          cache: true
+
+      - name: Verify toolchain
+        run: |
+          node -v
+          java -version
+          hvigorw -v
+          ohpm -v
+
+      - name: Install ohpm dependencies
+        run: |
+          ohpm install --all || echo "::warning::ohpm install returned non-zero; continuing because this project has no third-party dependencies"
+
+      - name: Build debug HAP
+        run: |
+          hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+
+      - name: List build outputs
+        if: always()
+        run: |
+          find entry/build -type f -name '*.hap' -print 2>/dev/null || true
+          ls -la entry/build/default/outputs/default 2>/dev/null || true
+
+      - name: Upload HAP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Key-Manager-HarmonyOS-HAP
+          path: entry/build/default/outputs/default/*.hap
+          if-no-files-found: error
+          retention-days: 30
