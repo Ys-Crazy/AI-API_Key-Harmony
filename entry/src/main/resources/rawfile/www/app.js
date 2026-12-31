@@ -7,9 +7,29 @@
   var KEYS_STORE = 'apikeymgr_keys_v1';
   var LOGS_STORE = 'apikeymgr_logs_v1';
   var CRYPTO_STORE = 'apikeymgr_crypto_v1';
+  var CC_STORE = 'apikeymgr_cc_v1';
   var SEED_FLAG = 'apikeymgr_seeded_v1';
   var MAX_LOGS = 300;
-  var TABS = ['keys', 'dash', 'logs'];
+  var TABS = ['keys', 'mcp', 'prompt', 'logs'];
+  var PAGES = 4;
+
+  /* CC-Switch 融合：四种目标工具 + 四种接口格式 */
+  var TOOLS = [
+    { id: 'claude',   name: 'Claude',   full: 'Claude Code', color: '#d97757', badge: 'C' },
+    { id: 'codex',    name: 'Codex',    full: 'Codex',       color: '#10a37f', badge: 'X' },
+    { id: 'gemini',   name: 'Gemini',   full: 'Gemini CLI',  color: '#4285f4', badge: 'G' },
+    { id: 'opencode', name: 'OpenCode', full: 'OpenCode',    color: '#6366f1', badge: 'O' }
+  ];
+  var API_FORMATS = [
+    { id: 'anthropic',        name: 'Anthropic Messages' },
+    { id: 'openai_chat',      name: 'OpenAI Chat Completions' },
+    { id: 'openai_responses', name: 'OpenAI Responses' },
+    { id: 'gemini_native',    name: 'Gemini Native' }
+  ];
+  var TOOL_MAP = {};
+  TOOLS.forEach(function (t) { TOOL_MAP[t.id] = t; });
+  var FORMAT_NAME = {};
+  API_FORMATS.forEach(function (f) { FORMAT_NAME[f.id] = f.name; });
 
   /* 国内主流模型平台优先，URL 与鉴权按 2026 年各平台 OpenAI 兼容模式核对 */
   var PROVIDERS = {
@@ -34,11 +54,13 @@
   var state = {
     keys: [], logs: [], tab: 0, detailId: null, revealed: {},
     filter: '全部', query: '', logFilter: '全部', logKeyId: null, encMode: 'aes',
-    busy: false, toastTimer: null, sheetOpen: false, editId: null, tipDismissed: false
+    busy: false, toastTimer: null, sheetOpen: false, editId: null, tipDismissed: false,
+    tool: 'all', cfgTool: 'claude', promptFilter: '全部', dashOpen: false,
+    cc: { activeProviders: {}, mcpServers: [], prompts: [] }
   };
 
   var $ = function (s) { return document.querySelector(s); };
-  var main, pager, detail, pill, tabsEl, head, titleEl, subEl, topAction, mask, sheet, toastEl, errEl;
+  var main, pager, detail, dashView, pill, tabsEl, head, titleEl, subEl, topAction, mask, sheet, toastEl, errEl;
   var pageW = 0, tabW = 0, drag = { on: false, axis: '', sx: 0, sy: 0, dx: 0, startTab: 0 };
   var encKeyPromise = null;
   var lastScrollTop = 0;
@@ -152,6 +174,63 @@
   function persistLogs() {
     try { lsSet(LOGS_STORE, JSON.stringify(state.logs.slice(0, MAX_LOGS))); } catch (e) { }
   }
+  function persistCc() {
+    return encryptJSON(state.cc).then(function (enc) {
+      if (!lsSet(CC_STORE, JSON.stringify(enc))) toast('保存失败：本机存储空间不足', true);
+    });
+  }
+  function loadCc() {
+    var raw = lsGet(CC_STORE);
+    if (!raw) return Promise.resolve();
+    return decryptJSON(JSON.parse(raw)).then(function (cc) {
+      if (cc && typeof cc === 'object') {
+        state.cc.activeProviders = (cc.activeProviders && typeof cc.activeProviders === 'object') ? cc.activeProviders : {};
+        state.cc.mcpServers = Array.isArray(cc.mcpServers) ? cc.mcpServers : [];
+        state.cc.prompts = Array.isArray(cc.prompts) ? cc.prompts : [];
+      }
+    }, function () { });
+  }
+  /* CC-Switch 字段懒迁移：旧用户已存在的密钥缺少 apps / apiFormat 时按提供商类型补默认值，不覆盖任何已存内容 */
+  function inferApps(k) {
+    var p = k && k.provider;
+    if (p === 'anthropic') return ['claude'];
+    if (p === 'openai' || p === 'openrouter') return ['codex', 'opencode'];
+    if (p === 'console' || p === 'custom') return ['opencode'];
+    if (p === 'gemini') return ['gemini', 'opencode'];
+    return ['claude', 'opencode'];
+  }
+  function inferApiFormat(k) {
+    var p = prov(k && k.provider);
+    if ((k && k.provider === 'anthropic') || p.protocol === 'anthropic' || /anthropic/i.test((k && k.url) || '')) return 'anthropic';
+    if (k && k.provider === 'gemini') return 'gemini_native';
+    if (k && (k.provider === 'openai' || k.provider === 'openrouter')) return 'openai_responses';
+    return 'openai_chat';
+  }
+  function normalizeKey(k) {
+    if (!k || typeof k !== 'object') return false;
+    var changed = false;
+    if (!Array.isArray(k.apps) || !k.apps.length) {
+      k.apps = inferApps(k); changed = true;
+    } else {
+      var filtered = k.apps.filter(function (a) { return !!TOOL_MAP[a]; });
+      if (filtered.length !== k.apps.length) { k.apps = filtered; changed = true; }
+      if (!k.apps.length) { k.apps = inferApps(k); changed = true; }
+    }
+    if (!k.apiFormat || !FORMAT_NAME[k.apiFormat]) {
+      k.apiFormat = inferApiFormat(k); changed = true;
+    }
+    if (k.note == null) k.note = '';
+    return changed;
+  }
+  function normalizeAllKeys() {
+    var changed = false;
+    state.keys.forEach(function (k) { if (normalizeKey(k)) changed = true; });
+    return changed;
+  }
+  function pruneActive() {
+    var ap = state.cc.activeProviders;
+    TOOLS.forEach(function (t) { if (ap[t.id] && !getKey(ap[t.id])) delete ap[t.id]; });
+  }
   function toast(msg, isErr) {
     toastEl.textContent = msg;
     toastEl.className = 'show' + (isErr ? ' err' : '');
@@ -209,6 +288,132 @@
   function badge(k) {
     var p = prov(k.provider);
     return '<span class="modico' + (k.enabled === false ? ' plain' : '') + '" style="background:' + (k.enabled === false ? '' : p.color) + '">' + esc(p.badge) + '</span>';
+  }
+
+  /* ---------------- CC-Switch 融合：工具 / 配置生成 / 深链 ---------------- */
+  function toolOf(id) { return TOOL_MAP[id] || TOOLS[0]; }
+  function isUniversal(k) { return (k.apps || []).length >= 3; }
+  function isActiveFor(k, toolId) { return state.cc.activeProviders[toolId] === k.id; }
+  function activeToolsOf(k) {
+    return TOOLS.filter(function (t) { return state.cc.activeProviders[t.id] === k.id; }).map(function (t) { return t.id; });
+  }
+  function appBadges(apps) {
+    return (apps || []).map(function (a) {
+      var t = toolOf(a);
+      return '<span class="tbadge" style="background:' + t.color + '" title="' + esc(t.full) + '">' + esc(t.badge) + '</span>';
+    }).join('');
+  }
+  function stripSlash(u) { return String(u || '').trim().replace(/\/+$/, ''); }
+  function slugify(s) {
+    return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'provider';
+  }
+  function encParams(pairs) {
+    if (typeof URLSearchParams !== 'undefined') {
+      var sp = new URLSearchParams();
+      pairs.forEach(function (p) {
+        if (p[1] !== undefined && p[1] !== null && String(p[1]) !== '') sp.append(p[0], String(p[1]));
+      });
+      return sp.toString();
+    }
+    return pairs.filter(function (p) { return p[1] !== undefined && p[1] !== null && String(p[1]) !== ''; })
+      .map(function (p) { return encodeURIComponent(p[0]) + '=' + encodeURIComponent(String(p[1])); }).join('&');
+  }
+  function claudeBaseUrl(k) {
+    var u = stripSlash(k.url);
+    if ((k.apiFormat || 'anthropic') === 'anthropic') u = u.replace(/\/v1$/i, '');
+    return u;
+  }
+  function genClaudeConfig(k) {
+    var env = { ANTHROPIC_API_KEY: k.key, ANTHROPIC_BASE_URL: claudeBaseUrl(k) };
+    if (k.model) env.ANTHROPIC_MODEL = k.model;
+    if (k.haikuModel) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = k.haikuModel;
+    if (k.sonnetModel) env.ANTHROPIC_DEFAULT_SONNET_MODEL = k.sonnetModel;
+    if (k.opusModel) env.ANTHROPIC_DEFAULT_OPUS_MODEL = k.opusModel;
+    return { file: '~/.claude/settings.json', text: JSON.stringify({ env: env }, null, 2) };
+  }
+  function genCodexConfig(k) {
+    var auth = { OPENAI_API_KEY: k.key };
+    var model = k.model || 'gpt-5-codex';
+    var wire = (k.apiFormat === 'openai_chat') ? 'chat' : 'responses';
+    var toml = [
+      'model_provider = "custom"',
+      'model = "' + model + '"',
+      '',
+      '[model_providers.custom]',
+      'name = "' + String(k.name || 'Custom').replace(/"/g, '\\"') + '"',
+      'base_url = "' + stripSlash(k.url) + '"',
+      'wire_api = "' + wire + '"',
+      'requires_openai_auth = true'
+    ].join('\n');
+    return { file: '~/.codex/auth.json + ~/.codex/config.toml', text: '# auth.json\n' + JSON.stringify(auth, null, 2) + '\n\n# config.toml\n' + toml + '\n' };
+  }
+  function genGeminiConfig(k) {
+    var lines = ['GEMINI_API_KEY=' + k.key, 'GOOGLE_GEMINI_BASE_URL=' + stripSlash(k.url)];
+    if (k.model) lines.push('GEMINI_MODEL=' + k.model);
+    return { file: '~/.gemini/.env', text: lines.join('\n') + '\n' };
+  }
+  function genOpencodeConfig(k) {
+    var npm = k.apiFormat === 'anthropic' ? '@ai-sdk/anthropic'
+      : (k.apiFormat === 'gemini_native' ? '@ai-sdk/google'
+      : (k.apiFormat === 'openai_responses' ? '@ai-sdk/openai' : '@ai-sdk/openai-compatible'));
+    var slug = slugify(k.name);
+    var entry = { npm: npm, name: k.name, options: { baseURL: stripSlash(k.url), apiKey: k.key } };
+    if (k.model) { var models = {}; models[k.model] = { name: k.model }; entry.models = models; }
+    var obj = { '$schema': 'https://opencode.ai/config.json', provider: {} };
+    obj.provider[slug] = entry;
+    return { file: '~/.config/opencode/opencode.json', text: JSON.stringify(obj, null, 2) };
+  }
+  function genConfig(k, toolId) {
+    if (toolId === 'codex') return genCodexConfig(k);
+    if (toolId === 'gemini') return genGeminiConfig(k);
+    if (toolId === 'opencode') return genOpencodeConfig(k);
+    return genClaudeConfig(k);
+  }
+  function ccProviderLink(k, toolId) {
+    var fmt = k.apiFormat || 'anthropic';
+    if (toolId === 'gemini') fmt = 'gemini_native';
+    var pairs = [
+      ['resource', 'provider'], ['app', toolId], ['name', k.name],
+      ['endpoint', stripSlash(k.url)], ['apiKey', k.key], ['apiFormat', fmt],
+      ['model', k.model], ['homepage', k.homepage], ['notes', k.note]
+    ];
+    if (toolId === 'claude') {
+      pairs.push(['haikuModel', k.haikuModel]);
+      pairs.push(['sonnetModel', k.sonnetModel]);
+      pairs.push(['opusModel', k.opusModel]);
+    }
+    return 'ccswitch://v1/import?' + encParams(pairs);
+  }
+  function mcpObj(s) {
+    var o = {};
+    if (s.type === 'stdio') {
+      o.command = s.command || '';
+      if (s.args && s.args.length) o.args = s.args.slice();
+      if (s.env && Object.keys(s.env).length) o.env = s.env;
+    } else {
+      o.type = s.type;
+      o.url = s.url || '';
+      if (s.headers && Object.keys(s.headers).length) o.headers = s.headers;
+    }
+    return o;
+  }
+  function mcpServerJson(s) {
+    var m = {}; m[s.serverId] = mcpObj(s);
+    return JSON.stringify({ mcpServers: m }, null, 2);
+  }
+  function mcpDeepLink(s) {
+    var m = {}; m[s.serverId] = mcpObj(s);
+    var b64 = bytesToB64(strToBytes(JSON.stringify({ mcpServers: m })));
+    return 'ccswitch://v1/import?' + encParams([
+      ['resource', 'mcp'], ['apps', (s.apps || ['claude']).join(',')], ['config', b64]
+    ]);
+  }
+  function promptDeepLink(p) {
+    return 'ccswitch://v1/import?' + encParams([
+      ['resource', 'prompt'], ['app', p.app], ['name', p.name],
+      ['content', bytesToB64(strToBytes(p.content || ''))],
+      ['description', p.notes], ['enabled', p.enabled ? 'true' : '']
+    ]);
   }
 
   /* ---------------- 示例数据 ---------------- */
@@ -284,7 +489,10 @@
       }
       try { state.logs = JSON.parse(lsGet(LOGS_STORE) || '[]') || []; } catch (e) { state.logs = []; }
       if (!state.keys.length && !lsGet(SEED_FLAG)) return seedData();
-    });
+    }).then(function () {
+      if (normalizeAllKeys()) persistKeys();
+      return loadCc();
+    }).then(function () { pruneActive(); });
   }
   function addLog(entry) {
     entry.id = 'l_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
@@ -534,10 +742,12 @@
     return state.logs.filter(function (l) { return l.ts >= t.getTime() && (l.type === 'call' || l.type === 'test'); }).length;
   }
   function renderHead() {
-    var names = ['API 密钥', '仪表盘', '调用日志'];
+    var names = ['API 密钥', 'MCP 服务', '提示词预设', '调用日志'];
+    var enabledTools = TOOLS.filter(function (t) { return !!getKey(state.cc.activeProviders[t.id]); }).length;
     var subs = [
-      '本地加密 · ' + activeKeys().length + ' 个活跃密钥',
-      '连接状态与调用概览 · 可用率 ' + availableRate() + '%',
+      '本地加密 · ' + activeKeys().length + ' 个活跃密钥 · ' + enabledTools + '/' + TOOLS.length + ' 工具已启用',
+      state.cc.mcpServers.length + ' 个 MCP 服务 · ' + state.cc.mcpServers.filter(function (s) { return s.enabled !== false; }).length + ' 个已启用',
+      state.cc.prompts.length + ' 个提示词预设 · ' + state.cc.prompts.filter(function (p) { return p.enabled; }).length + ' 个当前生效',
       '共 ' + state.logs.length + ' 条记录 · 仅保存在本机'
     ];
     titleEl.textContent = names[state.tab];
@@ -546,8 +756,11 @@
       topAction.hidden = false; topAction.className = 'topact'; topAction.innerHTML = ico('plus', 'sm') + ' 添加';
       topAction.dataset.act = 'new-key';
     } else if (state.tab === 1) {
-      topAction.hidden = false; topAction.className = 'topact ghost'; topAction.innerHTML = ico('refresh', 'sm') + ' 检测';
-      topAction.dataset.act = 'test-all';
+      topAction.hidden = false; topAction.className = 'topact'; topAction.innerHTML = ico('plus', 'sm') + ' 添加';
+      topAction.dataset.act = 'new-mcp';
+    } else if (state.tab === 2) {
+      topAction.hidden = false; topAction.className = 'topact'; topAction.innerHTML = ico('plus', 'sm') + ' 新建';
+      topAction.dataset.act = 'new-prompt';
     } else {
       topAction.hidden = false; topAction.className = 'topact ghost'; topAction.innerHTML = '清空';
       topAction.dataset.act = 'clear-logs';
@@ -557,12 +770,12 @@
     var t = tabsEl.querySelectorAll('.tab');
     for (var i = 0; i < t.length; i++) t[i].setAttribute('aria-selected', i === state.tab ? 'true' : 'false');
     pill.style.setProperty('--i', state.tab);
-    pager.style.transform = 'translate3d(' + (-state.tab * 100 / 3) + '%,0,0)';
+    pager.style.transform = 'translate3d(' + (-state.tab * 100 / PAGES) + '%,0,0)';
   }
   function setTab(i, animate) {
-    if (i < 0) i = 0; if (i > 2) i = 2;
+    if (i < 0) i = 0; if (i > PAGES - 1) i = PAGES - 1;
     state.tab = i;
-    closeDetail();
+    closeDetail(); closeDash();
     renderTabs(); renderHead();
     if (animate !== false) {
       tabsEl.classList.remove('squish');
@@ -577,25 +790,69 @@
   }
 
   /* ---------------- 渲染：密钥页 ---------------- */
+  function matchTool(k, tool) {
+    if (tool === 'all') return true;
+    if (tool === 'universal') return isUniversal(k);
+    return (k.apps || []).indexOf(tool) >= 0;
+  }
   function filterKeys() {
     var q = state.query.trim().toLowerCase();
-    return state.keys.filter(function (k) {
+    var list = state.keys.filter(function (k) {
+      if (!matchTool(k, state.tool)) return false;
       if (state.filter !== '全部' && prov(k.provider).name !== state.filter && k.provider !== state.filter) return false;
       if (!q) return true;
-      return (k.name + ' ' + prov(k.provider).name + ' ' + k.key + ' ' + k.url + ' ' + (k.note || '')).toLowerCase().indexOf(q) >= 0;
+      return (k.name + ' ' + prov(k.provider).name + ' ' + k.key + ' ' + k.url + ' ' + (k.note || '') + ' ' + (k.model || '') + ' ' + (k.homepage || '')).toLowerCase().indexOf(q) >= 0;
     });
+    if (state.tool !== 'all' && state.tool !== 'universal') {
+      var actId = state.cc.activeProviders[state.tool];
+      list.sort(function (a, b) { return (b.id === actId ? 1 : 0) - (a.id === actId ? 1 : 0); });
+    }
+    return list;
+  }
+  function toolPillsHTML(active) {
+    var items = [{ id: 'all', name: '全部', color: '' }]
+      .concat(TOOLS.map(function (t) { return { id: t.id, name: t.name, color: t.color }; }))
+      .concat([{ id: 'universal', name: '通用', color: 'linear-gradient(135deg,#4d80ff,#7f6bff)' }]);
+    return '<div class="chips toolpills">' + items.map(function (it) {
+      return '<button class="tchip' + (active === it.id ? ' on' : '') + '" data-act="tool-filter" data-tool="' + it.id + '">' +
+        (it.color ? '<i class="dotc" style="background:' + it.color + '"></i>' : '') + esc(it.name) + '</button>';
+    }).join('') + '</div>';
   }
   function keyCardHTML(k) {
     var shown = state.revealed[k.id] ? k.key : maskKey(k.key);
     var p = prov(k.provider);
-    return '<div class="card kcard" data-id="' + esc(k.id) + '">' +
+    var tool = state.tool;
+    var specific = (tool !== 'all' && tool !== 'universal');
+    var activeHere = specific && isActiveFor(k, tool);
+    var actTools = activeToolsOf(k);
+    var apps = k.apps || [];
+    var fmtName = FORMAT_NAME[k.apiFormat] || k.apiFormat || '';
+    var pillHTML = '';
+    if (specific) {
+      pillHTML = activeHere
+        ? '<span class="actpill on">' + ico('check', 'sm') + ' 当前使用中</span>'
+        : '<button class="actpill" data-act="set-active" data-id="' + esc(k.id) + '" data-tool="' + tool + '">启用</button>';
+    }
+    var applyRow = '';
+    if (!specific) {
+      applyRow = '<div class="applyrow">' +
+        '<div class="row" style="gap:4px;flex-wrap:wrap;flex:1;min-width:0">' +
+          (actTools.length ? actTools.map(function (aid) {
+            var at = toolOf(aid);
+            return '<span class="chip accent" style="gap:3px"><i class="tbadge xs" style="background:' + at.color + '">' + esc(at.badge) + '</i>' + esc(at.name) + ' 使用中</span>';
+          }).join('') : '<span class="mini dim">尚未应用到任何工具</span>') +
+        '</div>' +
+        '<button class="btn sm btn-ghost" data-act="apply-provider" data-id="' + esc(k.id) + '">应用到…</button>' +
+      '</div>';
+    }
+    return '<div class="card kcard' + (activeHere ? ' active' : '') + '" data-id="' + esc(k.id) + '">' +
       '<div class="row between">' +
         '<button class="row khead grow" data-act="open-key" data-id="' + esc(k.id) + '">' +
           badge(k) +
           '<span class="col grow"><span class="kname ellip">' + esc(k.name) + (k.demo ? ' <span class="chip plain" style="padding:2px 6px;font-size:9px">示例</span>' : '') + '</span>' +
-          '<span class="kprov">' + esc(p.name) + (k.enabled === false ? ' · 已停用' : '') + '</span></span>' +
+          '<span class="kprov ellip">' + esc(p.name) + ' · ' + esc(fmtName) + (k.enabled === false ? ' · 已停用' : '') + '</span></span>' +
         '</button>' +
-        statusChip(k.lastStatus) +
+        (specific ? pillHTML : statusChip(k.lastStatus)) +
       '</div>' +
       '<div class="krow">' +
         '<div class="secret"><span>' + esc(shown) + '</span></div>' +
@@ -605,9 +862,13 @@
       '<div class="urlrow">' + ico('link', 'sm') + '<span class="u">' + esc(k.url) + '</span>' +
         '<button class="iconbtn" style="width:26px;height:26px" data-act="copy-url" data-id="' + esc(k.id) + '" aria-label="复制请求地址">' + ico('copy', 'sm') + '</button>' +
       '</div>' +
-      '<div class="kmeta"><span>创建 ' + fmtDate(k.createdAt) + '</span><span class="sep">·</span>' +
+      '<div class="kmeta">' +
+        (specific ? statusChip(k.lastStatus) + '<span class="sep">·</span>' : '') +
+        '<span>创建 ' + fmtDate(k.createdAt) + '</span><span class="sep">·</span>' +
         '<span>' + (k.lastLatency ? '延迟 ' + k.lastLatency + 'ms' : '未测延迟') + '</span><span class="sep">·</span>' +
-        '<span>测试 ' + fmtShort(k.lastTestAt) + '</span></div>' +
+        '<span class="row" style="gap:3px">' + appBadges(apps) + '</span>' +
+      '</div>' +
+      applyRow +
       '<div class="kacts">' +
         '<button class="actbtn pri" data-act="test-key" data-id="' + esc(k.id) + '">' + ico('bolt', 'sm') + ' 测试</button>' +
         '<button class="actbtn" data-act="call-key" data-id="' + esc(k.id) + '">' + ico('send', 'sm') + ' 调用</button>' +
@@ -621,32 +882,59 @@
     var counts = {};
     state.keys.forEach(function (k) { var n = prov(k.provider).name; counts[n] = (counts[n] || 0) + 1; });
     var filters = ['全部'].concat(Object.keys(counts));
+    if (state.filter !== '全部' && filters.indexOf(state.filter) < 0) state.filter = '全部';
+    var enabledTools = TOOLS.filter(function (t) { return !!getKey(state.cc.activeProviders[t.id]); }).length;
     var html =
       '<div class="hero">' +
         '<div class="hero-top">' +
           '<div class="grow"><div class="k">活跃 API 密钥</div><div class="v">' + activeKeys().length + '<small>个</small></div></div>' +
-          '<button class="hero-btn" data-act="settings">' + ico('shield', 'sm') + ' 本地加密</button>' +
+          '<div class="row" style="gap:6px">' +
+            '<button class="hero-btn" data-act="open-dash">' + ico('gear', 'sm') + ' 仪表盘</button>' +
+            '<button class="hero-btn" data-act="settings">' + ico('shield', 'sm') + ' 本地加密</button>' +
+          '</div>' +
         '</div>' +
         '<div class="split">' +
           '<div><span>API 可用率</span><b>' + availableRate() + '%</b></div>' +
-          '<div><span>今日调用/检测</span><b>' + todayCalls() + ' 次</b></div>' +
+          '<div><span>工具已启用</span><b>' + enabledTools + ' / ' + TOOLS.length + '</b></div>' +
         '</div>' +
       '</div>' +
+      toolPillsHTML(state.tool) +
       '<div class="search">' + ico('search') +
-        '<input id="keyQuery" type="search" placeholder="搜索名称 / 提供商 / 密钥" value="' + esc(state.query) + '">' +
+        '<input id="keyQuery" type="search" placeholder="搜索名称 / 提供商 / 模型 / 密钥" value="' + esc(state.query) + '">' +
         '<button class="clr' + (state.query ? ' show' : '') + '" data-act="clear-query">' + ico('close', 'sm') + '</button>' +
       '</div>' +
-      '<div class="chips">' + filters.map(function (f) {
-        return '<button class="fchip' + (state.filter === f ? ' on' : '') + '" data-act="filter" data-val="' + esc(f) + '">' + esc(f) + '</button>';
-      }).join('') + '</div>' +
       '<div class="sec"><h2>密钥列表 · ' + list.length + '</h2>' +
-        '<button class="more" data-act="new-key">' + ico('plus', 'sm') + ' 添加密钥</button></div>';
+        '<div class="row" style="gap:6px">' +
+          '<select class="mini-sel" id="provFilter" aria-label="按渠道筛选">' + filters.map(function (f) {
+            return '<option value="' + esc(f) + '"' + (state.filter === f ? ' selected' : '') + '>' + (f === '全部' ? '全部渠道' : esc(f)) + '</option>';
+          }).join('') + '</select>' +
+          '<button class="more" data-act="new-key">' + ico('plus', 'sm') + ' 添加</button>' +
+        '</div></div>';
     html += list.length ? list.map(keyCardHTML).join('') :
-      '<div class="empty"><b>暂无匹配的密钥</b>点击右上角「添加」创建一个新的 API-Key</div>';
+      '<div class="empty"><b>暂无匹配的密钥</b>点击右上角「添加」创建一个新的 API-Key，或切换上方工具标签</div>';
     $('#pgKeys').innerHTML = html;
   }
 
-  /* ---------------- 渲染：仪表盘 ---------------- */
+  /* ---------------- 渲染：仪表盘（独立子视图） ---------------- */
+  function openDash() {
+    state.dashOpen = true;
+    closeDetail();
+    dashView.hidden = false;
+    document.body.classList.add('detail-open');
+    renderDash();
+    dashView.scrollTop = 0;
+    resetNavState();
+    closeSheet();
+    positionBackupTip();
+  }
+  function closeDash() {
+    if (!state.dashOpen) return;
+    state.dashOpen = false;
+    dashView.hidden = true;
+    if (!state.detailId) document.body.classList.remove('detail-open');
+    resetNavState();
+    positionBackupTip();
+  }
   function renderDash() {
     var active = activeKeys(), ok = okKeys(), rate = availableRate();
     var okCalls = state.logs.filter(function (l) { return l.ok && (l.type === 'call' || l.type === 'test'); }).length;
@@ -682,11 +970,26 @@
       '</div>';
     }).join('');
 
-    $('#pgDash').innerHTML =
+    var activeRows = TOOLS.map(function (t) {
+      var ak = getKey(state.cc.activeProviders[t.id]);
+      return '<button class="actrow" data-act="dash-tool" data-tool="' + t.id + '">' +
+        '<span class="tbadge lg" style="background:' + t.color + '">' + esc(t.badge) + '</span>' +
+        '<span class="col grow"><b>' + esc(t.full) + '</b><small>' + (ak ? esc(ak.name) + ' · ' + esc(prov(ak.provider).name) : '未设置当前 Provider') + '</small></span>' +
+        (ak ? '<span class="chip good">使用中</span>' : '<span class="chip plain">去设置 ›</span>') + '</button>';
+    }).join('');
+    $('#dashView').innerHTML =
+      '<button class="back" data-act="close-dash">' + ico('back', 'sm') + ' 返回密钥列表</button>' +
       '<div class="nc-grid">' +
         '<div class="nc"><div class="k">活跃密钥</div><div class="v">' + active.length + '</div><div class="s">共 ' + state.keys.length + ' 个</div></div>' +
         '<div class="nc"><div class="k">已加密密钥</div><div class="v">100%</div><div class="s">' + (state.encMode === 'aes' ? 'AES-GCM 本地加密' : '本地混淆') + '</div></div>' +
         '<div class="nc"><div class="k">API 可用率</div><div class="v">' + rate + '%</div><div class="bar"><i style="width:' + rate + '%"></i></div></div>' +
+        '<div class="nc"><div class="k">MCP 服务</div><div class="v">' + state.cc.mcpServers.length + '</div><div class="s">' + state.cc.mcpServers.filter(function (s) { return s.enabled !== false; }).length + ' 个已启用</div></div>' +
+        '<div class="nc"><div class="k">提示词预设</div><div class="v">' + state.cc.prompts.length + '</div><div class="s">' + state.cc.prompts.filter(function (p) { return p.enabled; }).length + ' 个生效中</div></div>' +
+        '<div class="nc"><div class="k">今日调用/检测</div><div class="v">' + todayCalls() + '</div><div class="s">次</div></div>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="row between"><b style="font-size:14px">当前工具启用</b><span class="mini dim">CC-Switch 切换</span></div>' +
+        '<div class="actlist">' + activeRows + '</div>' +
       '</div>' +
       '<div class="card">' +
         '<div class="row between"><div><div style="font-size:15px;font-weight:800">API 连接状态</div>' +
@@ -705,7 +1008,7 @@
       '</div>' +
       '<div class="card">' +
         '<div class="row between"><b style="font-size:14px">安全与备份</b>' + ico('shield') + '</div>' +
-        '<p class="small dim" style="margin:7px 0 10px">密钥仅在设备本地加密保存，不经过任何服务器。建议定期导出备份。</p>' +
+        '<p class="small dim" style="margin:7px 0 10px">密钥、MCP 服务与提示词仅在设备本地加密保存，不经过任何服务器。建议定期导出备份。</p>' +
         '<div class="btnrow"><button class="btn btn-ghost" data-act="export">导出备份</button>' +
         '<button class="btn btn-ghost" data-act="import">导入备份</button></div>' +
       '</div>';
@@ -729,8 +1032,9 @@
     var rate = reqLogs.length ? Math.round(succ / reqLogs.length * 100) : 0;
 
     var cards = list.slice(0, 80).map(function (l) {
-      var typeTag = l.type === 'call' ? '<span class="chip accent">调用</span>'
-        : (l.type === 'test' ? '<span class="chip plain">检测</span>' : '<span class="chip">管理</span>');
+      var typeTag = l.source === 'mcp' ? '<span class="chip accent">MCP 探测</span>'
+        : (l.type === 'call' ? '<span class="chip accent">调用</span>'
+        : (l.type === 'test' ? '<span class="chip plain">检测</span>' : '<span class="chip">管理</span>'));
       return '<div class="card logcard" data-lid="' + esc(l.id) + '">' +
         '<div class="ltop">' + (l.ok ? '<span class="chip good">成功 ' + (l.status ? l.status : '') + '</span>'
           : '<span class="chip bad">' + (l.status ? 'HTTP ' + l.status : '失败') + '</span>') +
@@ -742,7 +1046,7 @@
           '<span class="mini dim">' + (l.latency ? l.latency + 'ms' : '—') + (l.demo ? ' · 示例' : '') + '</span>' +
           '<div class="row" style="gap:6px">' +
             '<button class="btn sm btn-ghost" data-act="log-detail" data-lid="' + esc(l.id) + '">详情</button>' +
-            (l.type !== 'system' ? '<button class="btn sm btn-ghost" data-act="copy-curl" data-lid="' + esc(l.id) + '">cURL</button>' : '') +
+            (l.type !== 'system' && l.source !== 'mcp' ? '<button class="btn sm btn-ghost" data-act="copy-curl" data-lid="' + esc(l.id) + '">cURL</button>' : '') +
           '</div>' +
         '</div>' +
         '<div class="logdetail" id="ld_' + esc(l.id) + '">' +
@@ -771,6 +1075,128 @@
         '<button class="more" data-act="clear-logs">清空日志</button></div>' +
       (cards || '<div class="empty"><b>暂无日志记录</b>点击密钥卡片上的「测试」或「调用」即可生成日志</div>');
   }
+  /* ---------------- 渲染：MCP 服务页 ---------------- */
+  function mcpTypeShort(t) { return t === 'stdio' ? 'STD' : (t === 'sse' ? 'SSE' : 'HTTP'); }
+  function mcpTypeColor(t) { return t === 'stdio' ? '#4b5563' : (t === 'sse' ? '#7c3aed' : '#0ea5e9'); }
+  function getMcp(id) {
+    for (var i = 0; i < state.cc.mcpServers.length; i++) if (state.cc.mcpServers[i].id === id) return state.cc.mcpServers[i];
+    return null;
+  }
+  function mcpCardHTML(s) {
+    var apps = s.apps || [];
+    var alive = s.enabled !== false;
+    var probe = '';
+    if (s.type !== 'stdio') {
+      if (s.lastProbeAt) {
+        var cls = s.lastProbeStatus === 'ok' ? 'good' : (s.lastProbeStatus === 'auth' ? 'warn' : 'bad');
+        probe = '<span class="chip ' + cls + '">' + (s.lastProbeStatus === 'ok' ? '可达 ' + (s.lastProbeLatency || 0) + 'ms' : esc(s.lastProbeMsg || '不可达')) + '</span>';
+      } else probe = '<span class="chip plain">未探测</span>';
+    }
+    var line = s.type === 'stdio'
+      ? esc([s.command || ''].concat(s.args || []).join(' '))
+      : esc(s.url || '');
+    return '<div class="card kcard mcard' + (alive ? '' : ' off') + '" data-id="' + esc(s.id) + '">' +
+      '<div class="row between">' +
+        '<button class="row khead grow" data-act="open-mcp" data-id="' + esc(s.id) + '">' +
+          '<span class="modico sm txt" style="background:' + mcpTypeColor(s.type) + '">' + esc(mcpTypeShort(s.type)) + '</span>' +
+          '<span class="col grow"><span class="kname ellip">' + esc(s.name) + '</span>' +
+          '<span class="kprov ellip">' + esc(s.serverId) + ' · ' + esc((s.type || 'http').toUpperCase()) + (alive ? '' : ' · 已停用') + '</span></span>' +
+        '</button>' +
+        '<button class="switch' + (alive ? ' on' : '') + '" data-act="toggle-mcp" data-id="' + esc(s.id) + '" aria-label="启用或停用"></button>' +
+      '</div>' +
+      '<div class="mline mono">' + line + '</div>' +
+      '<div class="row between" style="margin-top:8px">' +
+        '<span class="row" style="gap:3px">' + (appBadges(apps) || '<span class="mini dim">未指定工具</span>') + '</span>' + probe +
+      '</div>' +
+      (s.notes ? '<div class="kmeta"><span>' + esc(s.notes) + '</span></div>' : '') +
+      '<div class="kacts' + (s.type !== 'stdio' ? ' five' : '') + '">' +
+        (s.type !== 'stdio' ? '<button class="actbtn pri" data-act="probe-mcp" data-id="' + esc(s.id) + '">' + ico('bolt', 'sm') + ' 探测</button>' : '') +
+        '<button class="actbtn" data-act="mcp-json" data-id="' + esc(s.id) + '">' + ico('copy', 'sm') + ' JSON</button>' +
+        '<button class="actbtn" data-act="mcp-link" data-id="' + esc(s.id) + '">' + ico('link', 'sm') + ' 深链</button>' +
+        '<button class="actbtn" data-act="edit-mcp" data-id="' + esc(s.id) + '">' + ico('edit', 'sm') + ' 编辑</button>' +
+        '<button class="actbtn del" data-act="delete-mcp" data-id="' + esc(s.id) + '">' + ico('trash', 'sm') + ' 删除</button>' +
+      '</div>' +
+    '</div>';
+  }
+  function renderMcp() {
+    var list = state.cc.mcpServers || [];
+    var on = list.filter(function (s) { return s.enabled !== false; }).length;
+    var remote = list.filter(function (s) { return s.type !== 'stdio'; }).length;
+    $('#pgMcp').innerHTML =
+      '<div class="hero">' +
+        '<div class="hero-top">' +
+          '<div class="grow"><div class="k">MCP 服务</div><div class="v">' + list.length + '<small>个</small></div></div>' +
+          '<button class="hero-btn" data-act="new-mcp">' + ico('plus', 'sm') + ' 添加服务</button>' +
+        '</div>' +
+        '<div class="split">' +
+          '<div><span>已启用</span><b>' + on + ' 个</b></div>' +
+          '<div><span>HTTP / SSE</span><b>' + remote + ' 个</b></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="sec"><h2>服务列表 · ' + list.length + '</h2>' +
+        '<button class="more" data-act="new-mcp">' + ico('plus', 'sm') + ' 添加 MCP</button></div>' +
+      (list.length ? list.map(mcpCardHTML).join('') :
+        '<div class="empty"><b>暂无 MCP 服务</b>点击「添加 MCP」录入 stdio / HTTP / SSE 服务，可一键生成 JSON、ccswitch:// 深链并做连通性探测</div>');
+  }
+
+  /* ---------------- 渲染：提示词预设页 ---------------- */
+  function promptFileName(app) { return app === 'claude' ? 'CLAUDE.md' : (app === 'gemini' ? 'GEMINI.md' : 'AGENTS.md'); }
+  function getPrompt(id) {
+    for (var i = 0; i < state.cc.prompts.length; i++) if (state.cc.prompts[i].id === id) return state.cc.prompts[i];
+    return null;
+  }
+  function promptCardHTML(p) {
+    var t = toolOf(p.app);
+    var raw = String(p.content || '');
+    var prev = raw.replace(/\s+/g, ' ').slice(0, 150);
+    return '<div class="card kcard pcard' + (p.enabled ? ' active' : '') + '" data-id="' + esc(p.id) + '">' +
+      '<div class="row between">' +
+        '<button class="row khead grow" data-act="open-prompt" data-id="' + esc(p.id) + '">' +
+          '<span class="modico sm" style="background:' + t.color + '">' + esc(t.badge) + '</span>' +
+          '<span class="col grow"><span class="kname ellip">' + esc(p.name) + '</span>' +
+          '<span class="kprov ellip">' + esc(t.full) + ' · ' + esc(promptFileName(p.app)) + ' · 更新 ' + fmtShort(p.updatedAt) + '</span></span>' +
+        '</button>' +
+        (p.enabled ? '<span class="actpill on">' + ico('check', 'sm') + ' 当前生效</span>'
+          : '<button class="actpill" data-act="toggle-prompt" data-id="' + esc(p.id) + '">启用</button>') +
+      '</div>' +
+      '<div class="pprev">' + (prev ? esc(prev) + (raw.length > 150 ? '…' : '') : '<span class="dim">（空白内容）</span>') + '</div>' +
+      '<div class="kmeta"><span>' + raw.length + ' 字符</span>' + (p.notes ? '<span class="sep">·</span><span>' + esc(p.notes) + '</span>' : '') + '</div>' +
+      '<div class="kacts">' +
+        '<button class="actbtn" data-act="copy-prompt" data-id="' + esc(p.id) + '">' + ico('copy', 'sm') + ' 复制</button>' +
+        '<button class="actbtn" data-act="prompt-link" data-id="' + esc(p.id) + '">' + ico('link', 'sm') + ' 深链</button>' +
+        '<button class="actbtn" data-act="edit-prompt" data-id="' + esc(p.id) + '">' + ico('edit', 'sm') + ' 编辑</button>' +
+        '<button class="actbtn del" data-act="delete-prompt" data-id="' + esc(p.id) + '">' + ico('trash', 'sm') + ' 删除</button>' +
+      '</div>' +
+    '</div>';
+  }
+  function renderPrompt() {
+    var list = state.cc.prompts || [];
+    var filter = state.promptFilter;
+    var shown = list.filter(function (p) { return filter === '全部' || p.app === filter; });
+    var activeCount = list.filter(function (p) { return p.enabled; }).length;
+    var fchips = [{ id: '全部', name: '全部', color: '' }]
+      .concat(TOOLS.map(function (t) { return { id: t.id, name: t.name, color: t.color }; }));
+    $('#pgPrompt').innerHTML =
+      '<div class="hero">' +
+        '<div class="hero-top">' +
+          '<div class="grow"><div class="k">提示词预设</div><div class="v">' + list.length + '<small>个</small></div></div>' +
+          '<button class="hero-btn" data-act="new-prompt">' + ico('plus', 'sm') + ' 新建预设</button>' +
+        '</div>' +
+        '<div class="split">' +
+          '<div><span>当前生效</span><b>' + activeCount + ' 个</b></div>' +
+          '<div><span>适用工具</span><b>' + TOOLS.length + ' 种</b></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="chips toolpills">' + fchips.map(function (it) {
+        return '<button class="tchip' + (filter === it.id ? ' on' : '') + '" data-act="prompt-filter" data-app="' + it.id + '">' +
+          (it.color ? '<i class="dotc" style="background:' + it.color + '"></i>' : '') + esc(it.name) + '</button>';
+      }).join('') + '</div>' +
+      '<div class="sec"><h2>预设列表 · ' + shown.length + '</h2>' +
+        '<button class="more" data-act="new-prompt">' + ico('plus', 'sm') + ' 新建预设</button></div>' +
+      (shown.length ? shown.map(promptCardHTML).join('') :
+        '<div class="empty"><b>暂无提示词预设</b>为 Claude Code 的 CLAUDE.md、Codex 的 AGENTS.md、Gemini CLI 的 GEMINI.md 保存常用系统提示词，一键启用或复制 ccswitch:// 深链</div>');
+  }
+
   /* ---------------- 首页「本地加密」悬浮备份提示 ---------------- */
   /* 底部工具栏：列表上滑（scrollTop 增大）时平滑隐藏，下拉（scrollTop 减小）或回到顶部时弹出 */
   function resetNavState() {
@@ -807,7 +1233,7 @@
   }
 
   function renderAll() {
-    renderHead(); renderKeys(); renderDash(); renderLogs();
+    renderHead(); renderKeys(); renderMcp(); renderPrompt(); renderDash(); renderLogs();
     if (state.detailId) renderDetail();
     positionBackupTip();
   }
@@ -817,8 +1243,31 @@
     for (var i = 0; i < state.keys.length; i++) if (state.keys[i].id === id) return state.keys[i];
     return null;
   }
+  function cfgPreviewHTML(k) {
+    var toolId = state.cfgTool || (k.apps && k.apps[0]) || 'claude';
+    var cfg = genConfig(k, toolId);
+    var isAct = isActiveFor(k, toolId);
+    var label = toolOf(toolId).full;
+    return '<div class="card">' +
+      '<div class="sec" style="margin:0 0 8px"><h2>CC-Switch 实时配置</h2>' +
+        '<span class="chip accent">' + esc(FORMAT_NAME[k.apiFormat] || k.apiFormat || '') + '</span></div>' +
+      '<div class="chips cfgchips">' + TOOLS.map(function (t) {
+        return '<button class="fchip' + (toolId === t.id ? ' on' : '') + '" data-act="cfg-tool" data-id="' + esc(k.id) + '" data-tool="' + t.id + '">' + esc(t.name) + '</button>';
+      }).join('') + '</div>' +
+      '<div class="cfgfile">' + ico('gear', 'sm') + '<span>' + esc(cfg.file) + '</span></div>' +
+      '<pre class="cfgpre">' + esc(cfg.text) + '</pre>' +
+      '<div class="btnrow" style="margin-top:10px">' +
+        '<button class="btn btn-primary" data-act="copy-cfg" data-id="' + esc(k.id) + '">' + ico('copy', 'sm') + ' 复制配置</button>' +
+        '<button class="btn btn-ghost" data-act="copy-ccswitch" data-id="' + esc(k.id) + '">' + ico('link', 'sm') + ' ccswitch:// 深链</button>' +
+      '</div>' +
+      '<button class="btn btn-ghost btn-block" data-act="set-active" data-id="' + esc(k.id) + '" data-tool="' + toolId + '"' + (isAct ? ' disabled' : '') + '>' +
+        ico('check', 'sm') + ' ' + (isAct ? esc(label) + ' 当前正使用此 Provider' : '设为 ' + esc(label) + ' 当前使用中') + '</button>' +
+    '</div>';
+  }
   function openDetail(id) {
-    if (!getKey(id)) return;
+    var k = getKey(id);
+    if (!k) return;
+    if (k.apps && k.apps.length) state.cfgTool = k.apps[0];
     state.detailId = id;
     document.body.classList.add('detail-open');
     detail.hidden = false;
@@ -847,7 +1296,7 @@
         esc(l.msg) + (l.latency ? ' · ' + l.latency + 'ms' : '') + '</span></div>';
     }).join('');
     detail.innerHTML =
-      '<button class="back" data-act="back">' + ico('back', 'sm') + ' 返回' + (state.tab === 0 ? '密钥列表' : (state.tab === 1 ? '仪表盘' : '日志')) + '</button>' +
+      '<button class="back" data-act="back">' + ico('back', 'sm') + ' 返回' + (['密钥列表', 'MCP 服务', '提示词预设', '日志'][state.tab] || '列表') + '</button>' +
       '<div class="hero" style="padding:16px">' +
         '<div class="hero-top">' + '<span class="modico sm" style="background:' + p.color + '">' + esc(p.badge) + '</span>' +
           '<div class="grow"><div class="k">' + esc(p.name) + '</div><div style="font-size:20px;font-weight:800">' + esc(k.name) + '</div></div>' +
@@ -882,12 +1331,15 @@
         '<div class="stat-line"><span class="k">Base URL</span><span class="n ellip" style="max-width:210px">' + esc(k.url) + '</span></div>' +
         '<div class="stat-line"><span class="k">默认模型</span><span class="n ellip" style="max-width:210px">' + esc(k.model || prov(k.provider).model || '未设置') + '</span></div>' +
         '<div class="stat-line"><span class="k">鉴权方式</span><span class="n">' + (prov(k.provider).protocol === 'anthropic' ? 'x-api-key' : 'Authorization: Bearer') + '</span></div>' +
+        '<div class="stat-line"><span class="k">请求格式</span><span class="n ellip" style="max-width:210px">' + esc(FORMAT_NAME[k.apiFormat] || k.apiFormat || '—') + '</span></div>' +
+        '<div class="stat-line"><span class="k">适用工具</span><span class="row" style="gap:3px">' + appBadges(k.apps) + '</span></div>' +
         '<div class="btnrow" style="margin-top:11px">' +
           '<button class="btn btn-ghost" data-act="read-models" data-id="' + esc(k.id) + '">' + ico('refresh', 'sm') + ' 读取模型</button>' +
           '<button class="btn btn-ghost" data-act="copy-sdk" data-id="' + esc(k.id) + '">复制 SDK 配置</button>' +
         '</div>' +
         '<button class="btn btn-ghost btn-block" data-act="copy-curl-tpl" data-id="' + esc(k.id) + '">复制 cURL 调用示例</button>' +
       '</div>' +
+      cfgPreviewHTML(k) +
       '<div class="card"><div class="sec" style="margin:0 0 6px"><h2>最近记录</h2>' +
         '<button class="more" data-act="key-logs" data-id="' + esc(k.id) + '">全部 ›</button></div>' +
         (logHTML || '<div class="small dim" style="padding:8px 0">暂无调用记录</div>') +
@@ -929,6 +1381,9 @@
     var k = id ? getKey(id) : null;
     state.editId = id || null;
     var sel = k ? k.provider : 'zhipu';
+    var apps = k ? (k.apps || []) : inferApps({ provider: sel });
+    if (!apps.length) apps = ['claude'];
+    var fmt = k ? (k.apiFormat || inferApiFormat(k)) : inferApiFormat({ provider: sel });
     openSheet(
       '<h3>' + (k ? '编辑 API 密钥' : '添加 API 密钥') + '</h3>' +
       '<p class="sub">选择平台自动填入接入地址与默认模型，保存后本地加密</p>' +
@@ -945,7 +1400,27 @@
           '<input class="inp" name="url" id="fUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1" value="' + esc(k ? k.url : PROVIDERS[sel].url) + '">' +
           '<div class="ferr" id="errUrl">请填写以 http:// 或 https:// 开头的地址</div></div>' +
         '<div class="field"><label>默认模型 ID（可选）</label>' +
-          '<input class="inp" name="model" id="fModel" autocomplete="off" spellcheck="false" placeholder="例如 glm-5.3 / sensenova-6.9-flash / qwen-max" value="' + esc(k ? (k.model || '') : PROVIDERS[sel].model) + '"></div>' +
+          '<input class="inp" name="model" id="fModel" autocomplete="off" spellcheck="false" placeholder="例如 glm-5.3 / deepseek-chat / claude-sonnet-4-5" value="' + esc(k ? (k.model || '') : PROVIDERS[sel].model) + '"></div>' +
+        '<div class="field"><label>请求格式（apiFormat）</label>' +
+          '<select class="inp" name="apiFormat" id="fApiFormat">' + API_FORMATS.map(function (f) {
+            return '<option value="' + f.id + '"' + (f.id === fmt ? ' selected' : '') + '>' + esc(f.name) + '</option>';
+          }).join('') + '</select></div>' +
+        '<div class="field"><label>适用工具（CC-Switch app）</label><div class="pgrid" id="fApps">' +
+          TOOLS.map(function (t) {
+            return '<button type="button" class="pchip' + (apps.indexOf(t.id) >= 0 ? ' on' : '') + '" data-act="pick-app" data-tool="' + t.id + '">' +
+              '<i style="background:' + t.color + '">' + esc(t.badge) + '</i><span>' + esc(t.full) + '</span></button>';
+          }).join('') + '</div>' +
+          '<div class="mini dim" style="margin-top:5px">选 3 项及以上会归入「通用」Provider，可一键应用到多个工具</div></div>' +
+        '<details class="adv"><summary>高级配置 · 模型映射 / 官网</summary>' +
+          '<div class="field" style="margin-top:9px"><label>Claude Haiku 模型映射（可选）</label>' +
+            '<input class="inp" name="haikuModel" autocomplete="off" spellcheck="false" placeholder="ANTHROPIC_DEFAULT_HAIKU_MODEL" value="' + esc(k ? (k.haikuModel || '') : '') + '"></div>' +
+          '<div class="field"><label>Claude Sonnet 模型映射（可选）</label>' +
+            '<input class="inp" name="sonnetModel" autocomplete="off" spellcheck="false" placeholder="ANTHROPIC_DEFAULT_SONNET_MODEL" value="' + esc(k ? (k.sonnetModel || '') : '') + '"></div>' +
+          '<div class="field"><label>Claude Opus 模型映射（可选）</label>' +
+            '<input class="inp" name="opusModel" autocomplete="off" spellcheck="false" placeholder="ANTHROPIC_DEFAULT_OPUS_MODEL" value="' + esc(k ? (k.opusModel || '') : '') + '"></div>' +
+          '<div class="field"><label>官网地址 homepage（可选）</label>' +
+            '<input class="inp" name="homepage" type="url" autocomplete="off" spellcheck="false" placeholder="https://platform.deepseek.com" value="' + esc(k ? (k.homepage || '') : '') + '"></div>' +
+        '</details>' +
         '<div class="field"><label>备注（可选）</label><input class="inp" name="note" placeholder="用途 / 额度提醒" value="' + esc(k ? (k.note || '') : '') + '" maxlength="60"></div>' +
         '<div class="switch-row"><span class="small" style="font-weight:700">启用此密钥</span>' +
           '<button type="button" class="switch' + (!k || k.enabled !== false ? ' on' : '') + '" id="fEnabled" data-act="toggle-switch"></button></div>' +
@@ -963,6 +1438,16 @@
     var provider = String(fd.get('provider') || 'custom');
     var model = String(fd.get('model') || '').trim();
     var note = String(fd.get('note') || '').trim();
+    var apiFormat = String(fd.get('apiFormat') || '').trim() || inferApiFormat({ provider: provider, url: url });
+    if (!FORMAT_NAME[apiFormat]) apiFormat = 'openai_chat';
+    var haikuModel = String(fd.get('haikuModel') || '').trim();
+    var sonnetModel = String(fd.get('sonnetModel') || '').trim();
+    var opusModel = String(fd.get('opusModel') || '').trim();
+    var homepage = String(fd.get('homepage') || '').trim();
+    var apps = [];
+    var appBtns = document.querySelectorAll('#fApps .pchip.on');
+    for (var ai = 0; ai < appBtns.length; ai++) apps.push(appBtns[ai].dataset.tool);
+    if (!apps.length) apps = inferApps({ provider: provider });
     var enabled = $('#fEnabled').classList.contains('on');
     var bad = false;
     if (!key) { $('#errKey').classList.add('show'); bad = true; } else $('#errKey').classList.remove('show');
@@ -975,6 +1460,8 @@
       var k = getKey(state.editId);
       if (k) {
         k.name = name; k.key = key; k.url = url; k.provider = provider; k.model = model; k.note = note;
+        k.apiFormat = apiFormat; k.apps = apps; k.haikuModel = haikuModel; k.sonnetModel = sonnetModel;
+        k.opusModel = opusModel; k.homepage = homepage;
         k.enabled = enabled; k.updatedAt = Date.now(); k.demo = false;
         addLog({ keyId: k.id, keyName: k.name, provider: provider, type: 'system', ok: true, status: 0,
           latency: 0, path: '', msg: '编辑了密钥「' + name + '」', resp: '' });
@@ -982,6 +1469,7 @@
       toast('已保存修改');
     } else {
       var nk = { id: uid(), name: name, key: key, url: url, provider: provider, model: model, note: note,
+        apiFormat: apiFormat, apps: apps, haikuModel: haikuModel, sonnetModel: sonnetModel, opusModel: opusModel, homepage: homepage,
         enabled: enabled, createdAt: Date.now(), updatedAt: Date.now(),
         lastTestAt: 0, lastStatus: 'none', lastLatency: 0, lastMsg: '' };
       state.keys.unshift(nk);
@@ -1039,28 +1527,325 @@
       '<h3>安全与数据管理</h3><p class="sub">所有密钥仅保存在本机，采用 ' +
         (state.encMode === 'aes' ? 'AES-GCM 本地加密' : '本地混淆（当前环境不支持 WebCrypto）') + '，不会上传</p>' +
       '<div class="opt-list">' +
-        '<button class="opt" data-act="export">' + ico('copy') + ' 导出 JSON 备份（含明文密钥，请妥善保管）</button>' +
-        '<button class="opt" data-act="import">' + ico('refresh') + ' 从 JSON 备份导入</button>' +
+        '<button class="opt" data-act="export">' + ico('copy') + ' 导出 JSON 备份（密钥 + MCP + 提示词）</button>' +
+        '<button class="opt" data-act="import">' + ico('refresh') + ' 从 JSON 备份导入（兼容旧版备份）</button>' +
         '<button class="opt" data-act="reseed">' + ico('gear') + ' 恢复示例数据</button>' +
-        '<button class="opt danger" data-act="clear-all">' + ico('trash') + ' 清空全部密钥与日志</button>' +
+        '<button class="opt danger" data-act="clear-all">' + ico('trash') + ' 清空全部数据（密钥 / MCP / 提示词 / 日志）</button>' +
       '</div>' +
-      '<p class="mini dim" style="margin-top:10px">提示：连接测试由应用原生发起，不受浏览器跨域(CORS)限制；密钥仅发往你所填的 API 地址。</p>'
+      '<p class="mini dim" style="margin-top:10px">提示：连接测试由应用原生发起，不受浏览器跨域(CORS)限制；密钥仅发往你所填的 API 地址。导出的备份含明文密钥，请妥善保管。</p>'
     );
+  }
+
+  /* ---------------- CC-Switch：应用 Provider / MCP / Prompt 操作与表单 ---------------- */
+  function setActive(toolId, keyId) {
+    var k = getKey(keyId);
+    if (!k) return;
+    if (state.cc.activeProviders[toolId] === keyId) { toast(toolOf(toolId).full + ' 已在用「' + k.name + '」'); return; }
+    state.cc.activeProviders[toolId] = keyId;
+    persistCc().then(function () {
+      addLog({ keyId: k.id, keyName: k.name, provider: k.provider, type: 'system', ok: true, status: 0,
+        latency: 0, path: '', msg: '将「' + toolOf(toolId).full + '」切换为「' + k.name + '」', resp: '' });
+      toast('已启用：' + toolOf(toolId).full + ' → ' + k.name);
+      renderAll();
+    });
+  }
+  function showApplySheet(id) {
+    var k = getKey(id); if (!k) return;
+    var on = {};
+    TOOLS.forEach(function (t) { on[t.id] = state.cc.activeProviders[t.id] === k.id; });
+    openSheet(
+      '<h3>一键应用到所选工具</h3><p class="sub">将「' + esc(k.name) + '」设为下列工具的当前使用 Provider（可多选）</p>' +
+      '<div class="pgrid" id="applyTools">' + TOOLS.map(function (t) {
+        return '<button type="button" class="pchip' + (on[t.id] ? ' on' : '') + '" data-act="apply-pick" data-tool="' + t.id + '">' +
+          '<i style="background:' + t.color + '">' + esc(t.badge) + '</i><span>' + esc(t.full) + '</span></button>';
+      }).join('') + '</div>' +
+      '<div class="btnrow" style="margin-top:12px">' +
+        '<button type="button" class="btn btn-ghost" data-act="close-sheet">取消</button>' +
+        '<button type="button" class="btn btn-ghost" data-act="apply-all">全部工具</button>' +
+        '<button type="button" class="btn btn-primary" data-act="apply-save" data-id="' + esc(k.id) + '">' + ico('check', 'sm') + ' 应用</button>' +
+      '</div>'
+    );
+  }
+  function appPickerHTML(domId, apps) {
+    return '<div class="pgrid" id="' + domId + '">' + TOOLS.map(function (t) {
+      return '<button type="button" class="pchip' + ((apps || []).indexOf(t.id) >= 0 ? ' on' : '') + '" data-act="pick-app" data-tool="' + t.id + '">' +
+        '<i style="background:' + t.color + '">' + esc(t.badge) + '</i><span>' + esc(t.full) + '</span></button>';
+    }).join('') + '</div>';
+  }
+  function kvToLines(obj) {
+    return Object.keys(obj || {}).map(function (k) { return k + '=' + obj[k]; }).join('\n');
+  }
+  function headersToLines(obj) {
+    return Object.keys(obj || {}).map(function (k) { return k + ': ' + obj[k]; }).join('\n');
+  }
+  function parseEnvLines(txt) {
+    var out = {};
+    String(txt || '').split(/\n/).forEach(function (line) {
+      var s = line.trim(); if (!s || s.charAt(0) === '#') return;
+      var i = s.indexOf('=');
+      if (i <= 0) return;
+      var k = s.slice(0, i).trim(), v = s.slice(i + 1).trim();
+      if (k) out[k] = v;
+    });
+    return out;
+  }
+  function parseHeaderLines(txt) {
+    var out = {};
+    String(txt || '').split(/\n/).forEach(function (line) {
+      var s = line.trim(); if (!s) return;
+      var i = s.indexOf(':');
+      if (i <= 0) return;
+      var k = s.slice(0, i).trim(), v = s.slice(i + 1).trim();
+      if (k) out[k] = v;
+    });
+    return out;
+  }
+  function showMcpForm(id) {
+    var s = id ? getMcp(id) : null;
+    state.editId = id || null;
+    var type = s ? (s.type || 'stdio') : 'stdio';
+    openSheet(
+      '<h3>' + (s ? '编辑 MCP 服务' : '添加 MCP 服务') + '</h3>' +
+      '<p class="sub">字段与 Claude Code / Codex 等客户端的 mcpServers 配置一一对应</p>' +
+      '<form id="mcpForm" novalidate>' +
+        '<div class="field"><label>显示名称 <span class="req">*</span></label>' +
+          '<input class="inp" name="name" id="mName" placeholder="例如 filesystem" value="' + esc(s ? s.name : '') + '" maxlength="50"></div>' +
+        '<div class="field"><label>Server ID（mcpServers 下的键名） <span class="req">*</span></label>' +
+          '<input class="inp" name="serverId" id="mServerId" autocomplete="off" spellcheck="false" placeholder="留空则按名称生成，例如 filesystem" value="' + esc(s ? s.serverId : '') + '" maxlength="50">' +
+          '<div class="ferr" id="errMid">Server ID 仅支持字母 / 数字 / - _ .</div></div>' +
+        '<div class="field"><label>传输类型</label><select class="inp" id="mType" name="type">' +
+          ['stdio', 'http', 'sse'].map(function (t) { return '<option value="' + t + '"' + (type === t ? ' selected' : '') + '>' + t.toUpperCase() + '</option>'; }).join('') +
+        '</select></div>' +
+        '<div id="mStdio" style="display:' + (type === 'stdio' ? '' : 'none') + '">' +
+          '<div class="field"><label>命令 command <span class="req">*</span></label>' +
+            '<input class="inp" name="command" id="mCommand" autocomplete="off" spellcheck="false" placeholder="例如 npx / uvx / node" value="' + esc(s ? (s.command || '') : '') + '"></div>' +
+          '<div class="field"><label>参数 args（每行一个）</label>' +
+            '<textarea class="inp mono" name="args" id="mArgs" rows="3" spellcheck="false" placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;/sdcard/Documents">' + esc(s ? (s.args || []).join('\n') : '') + '</textarea></div>' +
+          '<div class="field"><label>环境变量 env（KEY=value，每行一个）</label>' +
+            '<textarea class="inp mono" name="env" id="mEnv" rows="3" spellcheck="false" placeholder="API_TOKEN=xxx">' + esc(kvToLines(s ? s.env : null)) + '</textarea></div>' +
+        '</div>' +
+        '<div id="mRemote" style="display:' + (type !== 'stdio' ? '' : 'none') + '">' +
+          '<div class="field"><label>服务地址 url <span class="req">*</span></label>' +
+            '<input class="inp" name="url" id="mUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/mcp" value="' + esc(s ? (s.url || '') : '') + '">' +
+            '<div class="ferr" id="errMUrl">请填写以 http:// 或 https:// 开头的地址</div></div>' +
+          '<div class="field"><label>请求头 headers（Name: value，每行一个）</label>' +
+            '<textarea class="inp mono" name="headers" id="mHeaders" rows="3" spellcheck="false" placeholder="Authorization: Bearer xxx">' + esc(headersToLines(s ? s.headers : null)) + '</textarea></div>' +
+        '</div>' +
+        '<div class="field"><label>适用工具 apps</label>' + appPickerHTML('fMcpApps', s ? s.apps : ['claude']) + '</div>' +
+        '<div class="field"><label>备注（可选）</label><input class="inp" name="notes" placeholder="用途说明" value="' + esc(s ? (s.notes || '') : '') + '" maxlength="80"></div>' +
+        '<div class="switch-row"><span class="small" style="font-weight:700">启用此 MCP 服务</span>' +
+          '<button type="button" class="switch' + (!s || s.enabled !== false ? ' on' : '') + '" id="mEnabled" data-act="toggle-switch"></button></div>' +
+        '<div class="btnrow"><button type="button" class="btn btn-ghost" data-act="close-sheet">取消</button>' +
+          '<button type="submit" class="btn btn-primary">' + (s ? '保存修改' : '创建服务') + '</button></div>' +
+        (s ? '<button type="button" class="btn btn-danger btn-block" data-act="delete-mcp" data-id="' + esc(s.id) + '">删除此服务</button>' : '') +
+      '</form>'
+    );
+  }
+  function saveMcpForm(form) {
+    var fd = new FormData(form);
+    var name = String(fd.get('name') || '').trim();
+    var serverId = String(fd.get('serverId') || '').trim();
+    if (!serverId) serverId = slugify(name);
+    var type = String(fd.get('type') || 'stdio');
+    var command = String(fd.get('command') || '').trim();
+    var argsRaw = String(fd.get('args') || '').trim();
+    var env = parseEnvLines(fd.get('env'));
+    var url = String(fd.get('url') || '').trim();
+    var headers = parseHeaderLines(fd.get('headers'));
+    var notes = String(fd.get('notes') || '').trim();
+    var enabled = $('#mEnabled').classList.contains('on');
+    var apps = [];
+    var appBtns = document.querySelectorAll('#fMcpApps .pchip.on');
+    for (var ai = 0; ai < appBtns.length; ai++) apps.push(appBtns[ai].dataset.tool);
+    if (!apps.length) apps = ['claude'];
+    var bad = false;
+    if (!name) { $('#mName').classList.add('err'); bad = true; } else $('#mName').classList.remove('err');
+    if (!/^[A-Za-z0-9_.\-]+$/.test(serverId)) { $('#errMid').classList.add('show'); bad = true; } else $('#errMid').classList.remove('show');
+    if (type === 'stdio' && !command) { $('#mCommand').classList.add('err'); bad = true; } else { var mc = $('#mCommand'); if (mc) mc.classList.remove('err'); }
+    if (type !== 'stdio' && !/^https?:\/\/\S+/i.test(url)) { var eu = $('#errMUrl'); if (eu) eu.classList.add('show'); bad = true; } else { var eu2 = $('#errMUrl'); if (eu2) eu2.classList.remove('show'); }
+    var dup = state.cc.mcpServers.some(function (x) { return x.serverId === serverId && x.id !== state.editId; });
+    if (dup) { var em = $('#errMid'); if (em) { em.textContent = 'Server ID 已存在，请换一个'; em.classList.add('show'); } bad = true; }
+    if (bad) return;
+    var args = argsRaw ? argsRaw.split(/\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x; }) : [];
+    var obj = {
+      name: name, serverId: serverId, type: type,
+      command: type === 'stdio' ? command : '',
+      args: type === 'stdio' ? args : [],
+      env: type === 'stdio' ? env : {},
+      url: type === 'stdio' ? '' : url.replace(/\/+$/, ''),
+      headers: type === 'stdio' ? {} : headers,
+      apps: apps, enabled: enabled, notes: notes, updatedAt: Date.now()
+    };
+    if (state.editId) {
+      var s = getMcp(state.editId);
+      if (s) {
+        var changedEnd = s.url !== obj.url || s.type !== obj.type;
+        for (var kk in obj) s[kk] = obj[kk];
+        if (changedEnd) { s.lastProbeAt = 0; s.lastProbeStatus = ''; s.lastProbeMsg = ''; s.lastProbeLatency = 0; }
+        addLog({ keyId: 'mcp_' + s.id, keyName: s.name, provider: 'mcp', type: 'system', source: 'mcp', ok: true, status: 0, latency: 0, path: '', msg: '编辑了 MCP 服务「' + name + '」', resp: '' });
+      }
+      toast('已保存 MCP 服务');
+    } else {
+      var ns = { id: 'm_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6), createdAt: Date.now(),
+        lastProbeAt: 0, lastProbeStatus: '', lastProbeMsg: '', lastProbeLatency: 0 };
+      for (var kk2 in obj) ns[kk2] = obj[kk2];
+      state.cc.mcpServers.unshift(ns);
+      addLog({ keyId: 'mcp_' + ns.id, keyName: ns.name, provider: 'mcp', type: 'system', source: 'mcp', ok: true, status: 0, latency: 0, path: '', msg: '创建了 MCP 服务「' + name + '」', resp: '' });
+      toast('已创建 MCP 服务');
+    }
+    persistCc().then(function () { closeSheet(); renderAll(); });
+  }
+  function probeMcp(s) {
+    if (!s || s.type === 'stdio') return;
+    if (!/^https?:\/\//i.test(s.url || '')) { toast('请先填写 http(s) 服务地址', true); return; }
+    if (state.busy) { toast('正在请求中，请稍候'); return; }
+    state.busy = true;
+    toast('正在探测 ' + s.name + ' …');
+    var headers = { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream' };
+    Object.keys(s.headers || {}).forEach(function (k) { headers[k] = s.headers[k]; });
+    var body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'apikeymgr', version: '2.0.0' } } });
+    var req = { url: s.url, method: 'POST', headers: headers, body: body };
+    var started = Date.now();
+    var p = (window.Native && window.Native.http) ? nativeHttp(req) : fetchRequest(req);
+    p.then(function (r) {
+      state.busy = false;
+      var latency = Math.max(1, Date.now() - started);
+      var status = r.status || 0;
+      var okp = status >= 200 && status < 300;
+      var st = okp ? 'ok' : ((status === 401 || status === 403) ? 'auth' : 'fail');
+      var msg = okp ? ('HTTP ' + status + ' · 可达')
+        : (status ? ('HTTP ' + status + ' · ' + (status === 401 || status === 403 ? '鉴权失败' : (status === 404 ? '端点不存在' : '未通过'))) : (r.msg || '无法连接'));
+      s.lastProbeAt = Date.now(); s.lastProbeStatus = st; s.lastProbeMsg = msg; s.lastProbeLatency = latency;
+      addLog({ keyId: 'mcp_' + s.id, keyName: s.name, provider: 'mcp', type: 'test', source: 'mcp', ok: okp, status: status,
+        latency: latency, path: 'POST ' + s.url, url: s.url, msg: msg, resp: String(r.resp || '').slice(0, 1500) });
+      persistCc().then(function () { renderAll(); toast((okp ? '✓ ' : '✕ ') + s.name + ' · ' + msg, !okp); });
+    });
+  }
+  function showMcpJson(id) {
+    var s = getMcp(id); if (!s) return;
+    var json = mcpServerJson(s);
+    openSheet(
+      '<h3>' + esc(s.name) + ' · MCP 配置</h3>' +
+      '<p class="sub">可粘贴到 Claude Code / Codex / Gemini CLI / OpenCode 的 mcpServers 配置</p>' +
+      '<pre class="cfgpre">' + esc(json) + '</pre>' +
+      '<div class="btnrow" style="margin-top:10px">' +
+        '<button class="btn btn-primary" data-act="copy-mcp-json" data-id="' + esc(s.id) + '">' + ico('copy', 'sm') + ' 复制 JSON</button>' +
+        '<button class="btn btn-ghost" data-act="copy-mcp-link" data-id="' + esc(s.id) + '">' + ico('link', 'sm') + ' 复制深链</button>' +
+      '</div>' +
+      '<div class="btnrow" style="margin-top:8px">' +
+        '<button class="btn btn-ghost" data-act="edit-mcp" data-id="' + esc(s.id) + '">' + ico('edit', 'sm') + ' 编辑</button>' +
+        '<button class="btn btn-danger" data-act="delete-mcp" data-id="' + esc(s.id) + '">' + ico('trash', 'sm') + ' 删除</button>' +
+      '</div>' +
+      '<button class="btn btn-ghost btn-block" data-act="close-sheet">关闭</button>'
+    );
+  }
+  function showPromptForm(id) {
+    var p = id ? getPrompt(id) : null;
+    state.editId = id || null;
+    var app = p ? p.app : 'claude';
+    openSheet(
+      '<h3>' + (p ? '编辑提示词预设' : '新建提示词预设') + '</h3>' +
+      '<p class="sub">保存为 CLAUDE.md / AGENTS.md / GEMINI.md 风格的系统提示词</p>' +
+      '<form id="promptForm" novalidate>' +
+        '<div class="field"><label>名称 <span class="req">*</span></label>' +
+          '<input class="inp" name="name" id="pName" placeholder="例如 代码审查专家" value="' + esc(p ? p.name : '') + '" maxlength="60"></div>' +
+        '<div class="field"><label>适用工具</label><select class="inp" name="app" id="pApp">' +
+          TOOLS.map(function (t) { return '<option value="' + t.id + '"' + (app === t.id ? ' selected' : '') + '>' + esc(t.full) + ' · ' + promptFileName(t.id) + '</option>'; }).join('') +
+        '</select></div>' +
+        '<div class="field"><label>提示词内容 <span class="req">*</span></label>' +
+          '<textarea class="inp mono" name="content" id="pContent" rows="8" spellcheck="false" placeholder="# 角色&#10;你是一个专业的代码审查专家…">' + esc(p ? (p.content || '') : '') + '</textarea>' +
+          '<div class="mini dim" style="text-align:right;margin-top:4px"><span id="pCharCount">' + String(p ? (p.content || '') : '').length + '</span> 字符</div>' +
+          '<div class="ferr" id="errPContent">请填写提示词内容</div></div>' +
+        '<div class="field"><label>备注（可选）</label><input class="inp" name="notes" placeholder="用途说明" value="' + esc(p ? (p.notes || '') : '') + '" maxlength="80"></div>' +
+        '<div class="switch-row"><span class="small" style="font-weight:700">设为当前生效（同工具仅保留一个）</span>' +
+          '<button type="button" class="switch' + (p && p.enabled ? ' on' : '') + '" id="pEnabled" data-act="toggle-switch"></button></div>' +
+        '<div class="btnrow"><button type="button" class="btn btn-ghost" data-act="close-sheet">取消</button>' +
+          '<button type="submit" class="btn btn-primary">' + (p ? '保存修改' : '创建预设') + '</button></div>' +
+        (p ? '<button type="button" class="btn btn-danger btn-block" data-act="delete-prompt" data-id="' + esc(p.id) + '">删除此预设</button>' : '') +
+      '</form>'
+    );
+  }
+  function savePromptForm(form) {
+    var fd = new FormData(form);
+    var name = String(fd.get('name') || '').trim();
+    var app = String(fd.get('app') || 'claude');
+    if (!TOOL_MAP[app]) app = 'claude';
+    var content = String(fd.get('content') || '');
+    var notes = String(fd.get('notes') || '').trim();
+    var enabled = $('#pEnabled').classList.contains('on');
+    var bad = false;
+    if (!name) { $('#pName').classList.add('err'); bad = true; } else $('#pName').classList.remove('err');
+    if (!content.trim()) { $('#errPContent').classList.add('show'); bad = true; } else $('#errPContent').classList.remove('show');
+    if (bad) return;
+    if (enabled) {
+      state.cc.prompts.forEach(function (x) { if (x.app === app && x.id !== state.editId) x.enabled = false; });
+    }
+    if (state.editId) {
+      var p = getPrompt(state.editId);
+      if (p) { p.name = name; p.app = app; p.content = content; p.notes = notes; p.enabled = enabled; p.updatedAt = Date.now(); }
+      toast('已保存预设');
+    } else {
+      state.cc.prompts.unshift({ id: 'p_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+        name: name, app: app, content: content, notes: notes, enabled: enabled, createdAt: Date.now(), updatedAt: Date.now() });
+      toast('已创建预设');
+    }
+    persistCc().then(function () { closeSheet(); renderAll(); });
+  }
+  function showPromptDetail(id) {
+    var p = getPrompt(id); if (!p) return;
+    var t = toolOf(p.app);
+    openSheet(
+      '<h3>' + esc(p.name) + '</h3>' +
+      '<p class="sub">' + esc(t.full) + ' · ' + esc(promptFileName(p.app)) + ' · ' + String(p.content || '').length + ' 字符' +
+        (p.notes ? ' · ' + esc(p.notes) : '') + '</p>' +
+      '<pre class="cfgpre pcontent">' + esc(p.content || '') + '</pre>' +
+      '<div class="btnrow" style="margin-top:10px">' +
+        '<button class="btn btn-primary" data-act="copy-prompt" data-id="' + esc(p.id) + '">' + ico('copy', 'sm') + ' 复制内容</button>' +
+        '<button class="btn btn-ghost" data-act="prompt-link" data-id="' + esc(p.id) + '">' + ico('link', 'sm') + ' 复制深链</button>' +
+      '</div>' +
+      '<div class="btnrow" style="margin-top:8px">' +
+        (p.enabled
+          ? '<button class="btn btn-ghost" data-act="toggle-prompt" data-id="' + esc(p.id) + '">取消生效</button>'
+          : '<button class="btn btn-primary" data-act="toggle-prompt" data-id="' + esc(p.id) + '">' + ico('check', 'sm') + ' 设为当前生效</button>') +
+        '<button class="btn btn-ghost" data-act="edit-prompt" data-id="' + esc(p.id) + '">' + ico('edit', 'sm') + ' 编辑</button>' +
+        '<button class="btn btn-danger" data-act="delete-prompt" data-id="' + esc(p.id) + '">' + ico('trash', 'sm') + ' 删除</button>' +
+      '</div>' +
+      '<button class="btn btn-ghost btn-block" data-act="close-sheet">关闭</button>'
+    );
+  }
+  function togglePrompt(id) {
+    var p = getPrompt(id); if (!p) return;
+    if (p.enabled) { p.enabled = false; }
+    else {
+      state.cc.prompts.forEach(function (x) { if (x.app === p.app) x.enabled = false; });
+      p.enabled = true;
+    }
+    persistCc().then(function () { closeSheet(); renderAll(); toast(p.enabled ? '已启用「' + p.name + '」' : '已取消生效'); });
   }
 
   /* ---------------- 导入导出 ---------------- */
   function exportData() {
     // 导出 state.keys 全量（含停用、过滤、搜索中的全部密钥），不受当前筛选影响
     var allKeys = state.keys.slice();
-    var payload = { app: 'apikeymgr', version: 1, exportedAt: new Date().toISOString(),
-      keyCount: allKeys.length, keys: allKeys, logs: state.logs.slice(0, 100) };
+    var payload = {
+      app: 'apikeymgr', version: 2, exportedAt: new Date().toISOString(),
+      keyCount: allKeys.length,
+      providers: allKeys, keys: allKeys,
+      activeProviders: state.cc.activeProviders,
+      mcpServers: state.cc.mcpServers,
+      prompts: state.cc.prompts,
+      logCount: state.logs.length,
+      logs: state.logs.slice(0, 100)
+    };
     var txt = JSON.stringify(payload, null, 2);
     var fileName = 'apikeys-backup-' + fmtDate(Date.now()) + '.json';
+    var summary = allKeys.length + ' 个密钥 · ' + state.cc.mcpServers.length + ' 个 MCP · ' + state.cc.prompts.length + ' 个提示词';
     // 原生导出桥：Android 同步返回 JSON 字符串；HarmonyOS 文件选择器异步返回 Promise（兼容两者）
     if (window.Native && window.Native.exportJson) {
       var finishExport = function (res) {
         if (res && res.ok) {
-          toast('已导出全部 ' + allKeys.length + ' 个密钥：' + (res.path || fileName));
+          toast('已导出 ' + summary + '：' + (res.path || fileName));
           closeSheet();
           return;
         }
@@ -1089,7 +1874,7 @@
       a.download = fileName;
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
-      toast('已导出全部 ' + allKeys.length + ' 个密钥');
+      toast('已导出 ' + summary);
     } catch (e) { copyText(txt, '备份 JSON'); }
     closeSheet();
   }
@@ -1107,23 +1892,79 @@
   function applyImportText(txt) {
     try {
       var data = JSON.parse(String(txt).replace(/^\uFEFF/, ''));
-      var keys = Array.isArray(data.keys) ? data.keys : (Array.isArray(data) ? data : []);
-      if (!keys.length) { toast('导入失败：备份中没有密钥', true); return; }
-      var added = 0, skipped = 0;
+      var keys = Array.isArray(data) ? data : (Array.isArray(data.keys) ? data.keys : (Array.isArray(data.providers) ? data.providers : []));
+      var ccIn = (data && typeof data === 'object' && !Array.isArray(data)) ? (data.ccSwitch && typeof data.ccSwitch === 'object' ? data.ccSwitch : data) : {};
+      var mcpIn = Array.isArray(ccIn.mcpServers) ? ccIn.mcpServers : [];
+      var promptsIn = Array.isArray(ccIn.prompts) ? ccIn.prompts : [];
+      var activeIn = (ccIn.activeProviders && typeof ccIn.activeProviders === 'object') ? ccIn.activeProviders : null;
+      if (!keys.length && !mcpIn.length && !promptsIn.length) { toast('导入失败：备份中没有可用数据', true); return; }
+      var added = 0, skipped = 0, idMap = {};
       keys.forEach(function (k) {
         if (!k || !k.key) { skipped++; return; }
-        var exist = state.keys.some(function (x) { return x.url === k.url && x.key === k.key; });
-        if (exist) { skipped++; return; }
-        state.keys.unshift({ id: uid(), name: String(k.name || '导入密钥'), provider: PROVIDERS[k.provider] ? k.provider : 'custom',
+        var exist = state.keys.filter(function (x) { return x.url === k.url && x.key === k.key; })[0];
+        if (exist) { skipped++; if (k.id) idMap[k.id] = exist.id; return; }
+        var nk = {
+          id: uid(), name: String(k.name || '导入密钥'),
+          provider: PROVIDERS[k.provider] ? k.provider : 'custom',
           key: String(k.key), url: String(k.url || ''), note: String(k.note || ''),
+          model: String(k.model || ''),
+          apiFormat: k.apiFormat || '', apps: Array.isArray(k.apps) ? k.apps.slice() : [],
+          haikuModel: k.haikuModel || '', sonnetModel: k.sonnetModel || '', opusModel: k.opusModel || '',
+          homepage: k.homepage || '',
           enabled: k.enabled !== false, createdAt: k.createdAt || Date.now(), updatedAt: Date.now(),
-          lastTestAt: 0, lastStatus: 'none', lastLatency: 0, lastMsg: '' });
+          lastTestAt: 0, lastStatus: 'none', lastLatency: 0, lastMsg: ''
+        };
+        normalizeKey(nk);
+        state.keys.unshift(nk);
+        if (k.id) idMap[k.id] = nk.id;
         added++;
       });
-      persistKeys().then(function () {
+      if (activeIn) {
+        TOOLS.forEach(function (t) {
+          var old = activeIn[t.id];
+          if (!old) return;
+          var mapped = idMap[old] || (getKey(old) ? old : null);
+          if (mapped) state.cc.activeProviders[t.id] = mapped;
+        });
+      }
+      var mAdded = 0, mSkip = 0;
+      mcpIn.forEach(function (s) {
+        if (!s || !s.name) { mSkip++; return; }
+        var sid = String(s.serverId || slugify(s.name));
+        if (state.cc.mcpServers.some(function (x) { return x.serverId === sid; })) { mSkip++; return; }
+        state.cc.mcpServers.unshift({
+          id: 'm_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+          name: String(s.name), serverId: sid, type: (s.type === 'http' || s.type === 'sse') ? s.type : 'stdio',
+          command: String(s.command || ''), args: Array.isArray(s.args) ? s.args.slice() : [],
+          env: (s.env && typeof s.env === 'object') ? s.env : {},
+          url: String(s.url || ''), headers: (s.headers && typeof s.headers === 'object') ? s.headers : {},
+          apps: Array.isArray(s.apps) && s.apps.length ? s.apps.filter(function (a) { return !!TOOL_MAP[a]; }) : ['claude'],
+          enabled: s.enabled !== false, notes: String(s.notes || ''), createdAt: Date.now(), updatedAt: Date.now(),
+          lastProbeAt: 0, lastProbeStatus: '', lastProbeMsg: '', lastProbeLatency: 0
+        });
+        mAdded++;
+      });
+      var pAdded = 0, pSkip = 0;
+      promptsIn.forEach(function (p) {
+        if (!p || !p.name) { pSkip++; return; }
+        var app = TOOL_MAP[p.app] ? p.app : 'claude';
+        if (state.cc.prompts.some(function (x) { return x.app === app && x.name === p.name; })) { pSkip++; return; }
+        state.cc.prompts.unshift({
+          id: 'p_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+          name: String(p.name), app: app, content: String(p.content || ''), notes: String(p.notes || ''),
+          enabled: !!p.enabled, createdAt: Date.now(), updatedAt: p.updatedAt || Date.now()
+        });
+        pAdded++;
+      });
+      persistKeys();
+      persistCc().then(function () {
         renderAll();
-        toast(added ? '已导入 ' + added + ' 个密钥' + (skipped ? '（跳过 ' + skipped + ' 个重复/无效项）' : '')
-          : '没有新增密钥（全部已存在或无效）', !added);
+        var parts = [];
+        if (keys.length) parts.push('密钥 +' + added + (skipped ? '（跳过 ' + skipped + '）' : ''));
+        if (mcpIn.length) parts.push('MCP +' + mAdded + (mSkip ? '（跳过 ' + mSkip + '）' : ''));
+        if (promptsIn.length) parts.push('提示词 +' + pAdded + (pSkip ? '（跳过 ' + pSkip + '）' : ''));
+        var total = added + mAdded + pAdded;
+        toast(total ? ('导入完成：' + parts.join(' · ')) : '没有新增数据（全部已存在或无效）', !total);
       });
     } catch (e) { toast('导入失败：文件格式不正确', true); }
   }
@@ -1152,6 +1993,87 @@
     if (act === 'edit-key') { showKeyForm(id); return; }
     if (act === 'open-key') { openDetail(id); return; }
     if (act === 'settings') { showSettings(); return; }
+    if (act === 'open-dash') { openDash(); return; }
+    if (act === 'close-dash') { closeDash(); return; }
+    if (act === 'dash-tool') {
+      state.tool = el.dataset.tool || 'all';
+      closeDash(); setTab(0, false); renderAll(); return;
+    }
+    if (act === 'tool-filter') { state.tool = el.dataset.tool || 'all'; renderKeys(); return; }
+    if (act === 'prompt-filter') { state.promptFilter = el.dataset.app || '全部'; renderPrompt(); return; }
+    if (act === 'set-active') { setActive(el.dataset.tool, id); return; }
+    if (act === 'apply-provider') { showApplySheet(id); return; }
+    if (act === 'apply-pick') { el.classList.toggle('on'); return; }
+    if (act === 'apply-all') {
+      var allChips = sheet.querySelectorAll('#applyTools .pchip');
+      for (var acI = 0; acI < allChips.length; acI++) allChips[acI].classList.add('on');
+      return;
+    }
+    if (act === 'apply-save') {
+      var apk = getKey(id); if (!apk) return;
+      var picked = sheet.querySelectorAll('#applyTools .pchip.on');
+      if (!picked.length) { toast('请至少选择一个工具', true); return; }
+      for (var pk = 0; pk < picked.length; pk++) state.cc.activeProviders[picked[pk].dataset.tool] = apk.id;
+      persistCc().then(function () {
+        addLog({ keyId: apk.id, keyName: apk.name, provider: apk.provider, type: 'system', ok: true, status: 0,
+          latency: 0, path: '', msg: '一键应用「' + apk.name + '」到 ' + picked.length + ' 个工具', resp: '' });
+        closeSheet(); renderAll(); toast('已应用到 ' + picked.length + ' 个工具');
+      });
+      return;
+    }
+    if (act === 'cfg-tool') { state.cfgTool = el.dataset.tool || 'claude'; renderDetail(); return; }
+    if (act === 'copy-cfg') {
+      var kcfg = getKey(id); if (!kcfg) return;
+      var cfgObj = genConfig(kcfg, state.cfgTool || 'claude');
+      copyText(cfgObj.text, toolOf(state.cfgTool).full + ' 配置');
+      return;
+    }
+    if (act === 'copy-ccswitch') {
+      var klk = getKey(id); if (!klk) return;
+      copyText(ccProviderLink(klk, state.cfgTool || 'claude'), 'ccswitch:// 深链');
+      return;
+    }
+    if (act === 'new-mcp') { showMcpForm(null); return; }
+    if (act === 'edit-mcp') { showMcpForm(id); return; }
+    if (act === 'open-mcp' || act === 'mcp-json') { showMcpJson(id); return; }
+    if (act === 'mcp-link') { var msl = getMcp(id); if (msl) copyText(mcpDeepLink(msl), 'ccswitch:// 深链'); return; }
+    if (act === 'copy-mcp-json') { var msj = getMcp(id); if (msj) copyText(mcpServerJson(msj), 'MCP JSON'); return; }
+    if (act === 'copy-mcp-link') { var msl2 = getMcp(id); if (msl2) copyText(mcpDeepLink(msl2), 'ccswitch:// 深链'); return; }
+    if (act === 'probe-mcp') { var msp = getMcp(id); if (msp) probeMcp(msp); return; }
+    if (act === 'toggle-mcp') {
+      var mst = getMcp(id); if (!mst) return;
+      mst.enabled = mst.enabled === false;
+      persistCc().then(function () { renderAll(); toast(mst.enabled ? '已启用「' + mst.name + '」' : '已停用「' + mst.name + '」'); });
+      return;
+    }
+    if (act === 'delete-mcp') {
+      var msd = getMcp(id);
+      if (msd) showConfirm('删除 MCP 服务', '确定删除「' + msd.name + '」？删除后无法恢复。', '删除', 'do-delete-mcp', id);
+      return;
+    }
+    if (act === 'do-delete-mcp') {
+      var mdel = getMcp(id);
+      state.cc.mcpServers = state.cc.mcpServers.filter(function (x) { return x.id !== id; });
+      if (mdel) addLog({ keyId: 'mcp_' + id, keyName: mdel.name, provider: 'mcp', type: 'system', source: 'mcp', ok: true, status: 0, latency: 0, path: '', msg: '删除了 MCP 服务「' + mdel.name + '」', resp: '' });
+      persistCc().then(function () { closeSheet(); renderAll(); toast('已删除 MCP 服务'); });
+      return;
+    }
+    if (act === 'new-prompt') { showPromptForm(null); return; }
+    if (act === 'edit-prompt') { showPromptForm(id); return; }
+    if (act === 'open-prompt') { showPromptDetail(id); return; }
+    if (act === 'toggle-prompt') { togglePrompt(id); return; }
+    if (act === 'copy-prompt') { var pcp = getPrompt(id); if (pcp) copyText(pcp.content, pcp.name); return; }
+    if (act === 'prompt-link') { var psl = getPrompt(id); if (psl) copyText(promptDeepLink(psl), 'ccswitch:// 深链'); return; }
+    if (act === 'delete-prompt') {
+      var psd = getPrompt(id);
+      if (psd) showConfirm('删除提示词预设', '确定删除「' + psd.name + '」？删除后无法恢复。', '删除', 'do-delete-prompt', id);
+      return;
+    }
+    if (act === 'do-delete-prompt') {
+      state.cc.prompts = state.cc.prompts.filter(function (x) { return x.id !== id; });
+      persistCc().then(function () { closeSheet(); renderAll(); toast('已删除提示词预设'); });
+      return;
+    }
     if (act === 'test-all') { testAll(); return; }
     if (act === 'export') { exportData(); return; }
     if (act === 'import') { importData(); return; }
@@ -1165,13 +2087,14 @@
     }
     if (act === 'do-reseed') { closeSheet(); seedData().then(function () { renderAll(); toast('已恢复示例数据'); }); return; }
     if (act === 'clear-all') {
-      showConfirm('清空全部数据', '将永久删除本机的全部 API Key 与调用日志，且不可恢复。', '确认清空', 'do-clear-all');
+      showConfirm('清空全部数据', '将永久删除本机的全部 API Key、MCP 服务、提示词预设与调用日志，且不可恢复。', '确认清空', 'do-clear-all');
       return;
     }
     if (act === 'do-clear-all') {
       state.keys = []; state.logs = [];
+      state.cc = { activeProviders: {}, mcpServers: [], prompts: [] };
       lsSet(SEED_FLAG, '1');
-      persistKeys(); persistLogs(); closeSheet(); closeDetail();
+      persistKeys(); persistLogs(); persistCc(); closeSheet(); closeDetail(); closeDash();
       setTab(0, false); renderAll(); toast('已清空全部数据');
       return;
     }
@@ -1197,15 +2120,23 @@
     if (act === 'pick-provider') {
       var pid = el.dataset.pid, p = prov(pid), hv = $('#fProviderVal');
       if (hv) hv.value = pid;
-      var cards = sheet.querySelectorAll('.pchip');
+      var cards = sheet.querySelectorAll('.pgrid-wrap .pchip');
       for (var ci = 0; ci < cards.length; ci++) cards[ci].classList.toggle('on', cards[ci].dataset.pid === pid);
       var nameInp = $('#keyForm [name="name"]');
       if (nameInp && !nameInp.value.trim()) nameInp.value = p.name;
       var urlInp = $('#fUrl'), modelInp = $('#fModel');
       if (urlInp) urlInp.value = p.url;
       if (modelInp) modelInp.value = p.model || '';
+      if (!state.editId) {
+        var defApps = inferApps({ provider: pid });
+        var appChips = document.querySelectorAll('#fApps .pchip');
+        for (var aci = 0; aci < appChips.length; aci++) appChips[aci].classList.toggle('on', defApps.indexOf(appChips[aci].dataset.tool) >= 0);
+        var fmtSel = $('#fApiFormat');
+        if (fmtSel) fmtSel.value = inferApiFormat({ provider: pid, url: p.url });
+      }
       return;
     }
+    if (act === 'pick-app') { el.classList.toggle('on'); return; }
     if (act === 'copy-key') { var kk = getKey(id); if (kk) copyText(kk.key, 'API Key'); return; }
     if (act === 'copy-url') { var ku = getKey(id); if (ku) copyText(ku.url, '请求 URL'); return; }
     if (act === 'copy-sdk') {
@@ -1289,9 +2220,10 @@
     if (act === 'do-delete-key') {
       var kdel = getKey(id);
       state.keys = state.keys.filter(function (x) { return x.id !== id; });
+      pruneActive();
       if (kdel) addLog({ keyId: id, keyName: kdel.name, provider: kdel.provider, type: 'system', ok: true,
         status: 0, latency: 0, path: '', msg: '删除了密钥「' + kdel.name + '」', resp: '' });
-      persistKeys(); closeSheet(); closeDetail(); renderAll(); toast('已删除密钥');
+      persistKeys(); persistCc(); closeSheet(); closeDetail(); renderAll(); toast('已删除密钥');
       return;
     }
     if (act === 'toggle-enabled') {
@@ -1330,15 +2262,32 @@
     document.addEventListener('click', handleClick);
     mask.addEventListener('click', function (e) { if (e.target === mask) closeSheet(); });
     document.addEventListener('submit', function (e) {
-      if (e.target && e.target.id === 'keyForm') { e.preventDefault(); saveKeyForm(e.target); }
+      if (!e.target) return;
+      if (e.target.id === 'keyForm') { e.preventDefault(); saveKeyForm(e.target); }
+      else if (e.target.id === 'mcpForm') { e.preventDefault(); saveMcpForm(e.target); }
+      else if (e.target.id === 'promptForm') { e.preventDefault(); savePromptForm(e.target); }
     });
     document.addEventListener('change', function (e) {
-      if (e.target && e.target.id === 'cModel') {
+      var tg = e.target;
+      if (tg && tg.id === 'cModel') {
         var cb = $('#cBody');
-        if (cb) { try { var jo = JSON.parse(cb.value); jo.model = e.target.value; cb.value = JSON.stringify(jo, null, 2); } catch (x) { } }
+        if (cb) { try { var jo = JSON.parse(cb.value); jo.model = tg.value; cb.value = JSON.stringify(jo, null, 2); } catch (x) { } }
+      }
+      if (tg && tg.id === 'mType') {
+        var isStdio = tg.value === 'stdio';
+        var st = $('#mStdio'), rm = $('#mRemote');
+        if (st) st.style.display = isStdio ? '' : 'none';
+        if (rm) rm.style.display = isStdio ? 'none' : '';
+      }
+      if (tg && tg.id === 'provFilter') {
+        state.filter = tg.value || '全部';
+        renderKeys();
       }
     });
     document.addEventListener('input', function (e) {
+      if (e.target && e.target.id === 'pContent') {
+        var cc = $('#pCharCount'); if (cc) cc.textContent = String(e.target.value.length);
+      }
       if (e.target && e.target.id === 'keyQuery') {
         state.query = e.target.value;
         var pos = e.target.selectionStart;
@@ -1381,14 +2330,17 @@
     detail.addEventListener('scroll', function () {
       handleScrollableScroll(detail, false);
     }, { passive: true });
+    if (dashView) dashView.addEventListener('scroll', function () {
+      handleScrollableScroll(dashView, false);
+    }, { passive: true });
 
     /* 横向跟手拖拽切页 */
     pager.addEventListener('touchstart', function (e) {
-      if (e.touches.length !== 1 || state.detailId) return;
+      if (e.touches.length !== 1 || state.detailId || state.dashOpen) return;
       drag.on = true; drag.axis = ''; drag.sx = e.touches[0].clientX; drag.sy = e.touches[0].clientY;
       drag.dx = 0; drag.startTab = state.tab;
       pageW = document.querySelector('.page').getBoundingClientRect().width;
-      tabW = tabsEl.getBoundingClientRect().width / 3;
+      tabW = tabsEl.getBoundingClientRect().width / PAGES;
     }, { passive: true });
     pager.addEventListener('touchmove', function (e) {
       if (!drag.on) return;
@@ -1411,7 +2363,7 @@
       if (drag.axis === 'x') {
         var delta = drag.dx / pageW;
         var target = drag.startTab;
-        if (delta < -0.22 && target < 2) target++;
+        if (delta < -0.22 && target < PAGES - 1) target++;
         else if (delta > 0.22 && target > 0) target--;
         setTab(target);
       }
@@ -1421,16 +2373,17 @@
     pager.addEventListener('touchcancel', endDrag, { passive: true });
 
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') { if (state.sheetOpen) closeSheet(); else if (state.detailId) closeDetail(); }
+      if (e.key === 'Escape') { if (state.sheetOpen) closeSheet(); else if (state.detailId) closeDetail(); else if (state.dashOpen) closeDash(); }
     });
   }
 
   /* ---------------- 启动 ---------------- */
   function init() {
-    main = $('#main'); pager = $('#pager'); detail = $('#detail');
+    main = $('#main'); pager = $('#pager'); detail = $('#detail'); dashView = $('#dashView');
     pill = $('#pill'); tabsEl = $('#tabs'); head = $('#head');
     titleEl = $('#title'); subEl = $('#subtitle'); topAction = $('#topAction');
     mask = $('#sheetMask'); sheet = $('#sheet'); toastEl = $('#toast'); errEl = $('#errbar');
+    document.documentElement.style.setProperty('--tabs', String(PAGES));
     state.tipDismissed = lsGet('apikeymgr_backup_tip_v1') === '1';
     bind();
     loadAll().then(function () {

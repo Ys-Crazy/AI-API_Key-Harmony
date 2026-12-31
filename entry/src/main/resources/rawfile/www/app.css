@@ -58,14 +58,14 @@ button{cursor:pointer}
 
 /* ---------- 主区 & 横向分页 ---------- */
 #main{position:relative;flex:1;min-height:0;overflow:hidden;padding:0}
-#pager{display:flex;height:100%;width:calc(100% * var(--tabs,3));transform:translate3d(0,0,0);will-change:transform}
-.page{width:calc(100% / var(--tabs,3));height:100%;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;
+#pager{display:flex;height:100%;width:calc(100% * var(--tabs,4));transform:translate3d(0,0,0);will-change:transform}
+.page{width:calc(100% / var(--tabs,4));height:100%;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;
   padding:4px 16px calc(var(--tab-h) + 46px + var(--safe-bottom));scrollbar-width:none}
-.page::-webkit-scrollbar,#detail::-webkit-scrollbar,.sheet::-webkit-scrollbar{display:none}
-#detail{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+.page::-webkit-scrollbar,#detail::-webkit-scrollbar,#dashView::-webkit-scrollbar,.sheet::-webkit-scrollbar{display:none}
+#detail,#dashView{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
   padding:4px 16px calc(var(--tab-h) + 46px + var(--safe-bottom));
   animation:viewIn .22s var(--ease-out);background:transparent;scrollbar-width:none}
-#detail[hidden]{display:none!important}
+#detail[hidden],#dashView[hidden]{display:none!important}
 body.detail-open #pager{visibility:hidden}
 .dragging #pager,.dragging #pill{transition:none!important}
 .dragging .page{overflow:hidden}
@@ -127,7 +127,7 @@ svg.ic.lg{width:20px;height:20px}
 .hero .split b{display:block;font-size:16px;margin-top:1px}
 .hero .split span{font-size:11px;opacity:.82}
 .hero-btn{position:relative;z-index:1;border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.18);
-  color:#fff;border-radius:12px;padding:7px 11px;font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:5px}
+  color:#fff;border-radius:12px;padding:7px 10px;font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .hero-btn:active{transform:scale(.95)}
 
 /* ---------- 搜索 / 筛选 ---------- */
@@ -142,6 +142,64 @@ svg.ic.lg{width:20px;height:20px}
 .fchip{flex:0 0 auto;border:1px solid rgba(23,32,64,.08);background:rgba(255,255,255,.72);color:var(--ink-2);
   border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700;transition:.18s}
 .fchip.on{background:linear-gradient(135deg,#4d80ff,#2f6bff);color:#fff;border-color:transparent;box-shadow:0 6px 14px rgba(47,107,255,.24)}
+/* CC-Switch：工具 pill / 工具徽标 / 启用胶囊 */
+.toolpills{padding-bottom:9px;gap:6px}
+.tchip{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;border:1px solid rgba(23,32,64,.08);background:rgba(255,255,255,.78);color:var(--ink-2);
+  border-radius:999px;padding:7px 12px;font-size:12.5px;font-weight:800;transition:.18s;white-space:nowrap}
+.tchip .dotc{width:7px;height:7px;border-radius:50%;display:inline-block;flex:0 0 auto}
+.tchip.on{background:linear-gradient(135deg,#4d80ff,#2f6bff);color:#fff;border-color:transparent;box-shadow:0 6px 14px rgba(47,107,255,.24)}
+.tchip.on .dotc{box-shadow:0 0 0 1.5px rgba(255,255,255,.85)}
+.tbadge{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:6px;color:#fff;font-style:normal;font-size:10px;font-weight:800;flex:0 0 auto;line-height:1}
+.tbadge.xs{width:14px;height:14px;border-radius:4px;font-size:8px}
+.tbadge.lg{width:30px;height:30px;border-radius:10px;font-size:12px}
+.actpill{flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;border:1px solid rgba(47,107,255,.28);background:rgba(47,107,255,.08);color:#2a5be0;
+  border-radius:999px;padding:6px 11px;font-size:11.5px;font-weight:800;white-space:nowrap;transition:transform .14s}
+.actpill:active{transform:scale(.94)}
+.actpill.on{background:linear-gradient(135deg,#4d80ff,#2f6bff);color:#fff;border-color:transparent;box-shadow:0 6px 14px rgba(47,107,255,.26)}
+.actpill.on svg{width:13px;height:13px}
+.kcard.active{border-color:rgba(47,107,255,.55);background:rgba(255,255,255,.84);
+  box-shadow:0 12px 30px rgba(47,107,255,.18),inset 0 1px 0 rgba(255,255,255,.95)}
+.kcard.off{opacity:.66}
+.applyrow{display:flex;align-items:center;gap:8px;margin-top:9px}
+.mini-sel{appearance:none;border:1px solid rgba(23,32,64,.1);background:rgba(255,255,255,.78);border-radius:9px;
+  padding:5px 22px 5px 8px;font-size:11px;font-weight:700;color:var(--ink-2);max-width:112px;outline:none;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%237a839a' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 7px center;text-overflow:ellipsis}
+/* CC-Switch：实时配置预览 */
+.cfgchips{padding:0 0 8px;gap:6px}
+.cfgchips .fchip{padding:5px 10px;font-size:11.5px}
+.cfgfile{display:flex;align-items:center;gap:5px;font-size:11px;font-weight:700;color:var(--dim);margin-bottom:5px}
+.cfgpre{margin:0;padding:10px 11px;border-radius:12px;background:rgba(16,20,38,.05);border:1px solid rgba(23,32,64,.06);
+  font:11px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink-2);
+  white-space:pre-wrap;word-break:break-all;max-height:230px;overflow:auto;-webkit-user-select:text;user-select:text}
+.cfgpre.pcontent{max-height:260px;white-space:pre-wrap;font-size:11.5px}
+/* MCP / 提示词卡片 */
+.mline{margin-top:9px;font-size:11.5px;color:var(--ink-2);background:rgba(23,32,64,.045);border-radius:10px;padding:7px 10px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.kacts.five{grid-template-columns:repeat(5,1fr);gap:4px}
+.kacts.five .actbtn{padding:8px 2px;font-size:10.5px;gap:3px}
+.modico.txt{font-size:9px;letter-spacing:-.2px}
+.pprev{margin-top:9px;font-size:12.5px;line-height:1.5;color:var(--ink-2);background:rgba(23,32,64,.045);border-radius:11px;padding:8px 10px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.pcard.active{border-color:rgba(47,107,255,.55);background:rgba(255,255,255,.84);
+  box-shadow:0 12px 30px rgba(47,107,255,.18),inset 0 1px 0 rgba(255,255,255,.95)}
+/* 仪表盘：当前工具启用列表 */
+.actlist{display:flex;flex-direction:column;margin-top:6px}
+.actrow{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;text-align:left;padding:10px 2px;border-bottom:1px solid var(--line)}
+.actrow:last-child{border-bottom:0}
+.actrow:active{opacity:.65}
+.actrow b{font-size:13.5px;font-weight:800;display:block}
+.actrow small{font-size:11px;color:var(--dim);display:block;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px}
+textarea.inp{resize:vertical;line-height:1.5;min-height:64px}
+textarea.inp.mono,.inp.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+details.adv{margin:2px 0 11px;border:1px solid rgba(23,32,64,.08);border-radius:12px;background:rgba(255,255,255,.5);padding:9px 11px}
+details.adv summary{font-size:12px;font-weight:800;color:var(--ink-2);cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between}
+details.adv summary::-webkit-details-marker{display:none}
+details.adv summary:after{content:"›";font-size:16px;color:var(--dim);transition:transform .2s}
+details.adv[open] summary:after{transform:rotate(90deg)}
+.back{display:inline-flex;align-items:center;gap:5px;border:0;background:rgba(255,255,255,.7);border:1px solid rgba(23,32,64,.08);border-radius:12px;
+  padding:8px 12px;font-size:12.5px;font-weight:700;color:var(--ink-2);margin:2px 0 10px}
+.back:active{transform:scale(.95)}
 
 /* ---------- 密钥卡片 ---------- */
 .kcard{padding:14px 14px 11px}
@@ -266,7 +324,7 @@ svg.ic.lg{width:20px;height:20px}
 .tab[aria-selected="true"] svg{transform:scale(1.1);stroke-width:2.15}
 .tab:active svg{transform:scale(.9)}
 .pill{position:absolute;z-index:1;top:9px;bottom:9px;left:6px;
-  width:calc(100%/var(--tabs,3));border-radius:22px;
+  width:calc(100%/var(--tabs,4));border-radius:22px;
   background:linear-gradient(180deg,rgba(255,255,255,.96),rgba(255,255,255,.78));
   border:1px solid rgba(255,255,255,.95);
   box-shadow:0 6px 16px rgba(23,32,64,.13),inset 0 1px 0 #fff;

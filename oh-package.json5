@@ -1,8 +1,8 @@
 {
   "modelVersion": "6.0.0",
   "name": "harmony-apikeymgr",
-  "version": "1.4.0",
-  "description": "AI密钥管家 HarmonyOS NEXT 版：纯本地 AI API-Key 管理工具",
+  "version": "2.0.0",
+  "description": "AI密钥管家 2.0 · 融合 CC-Switch 的 HarmonyOS NEXT 本地 AI 钥匙串（Provider / MCP / Prompt / 测活 / 加密）",
   "dependencies": {},
   "devDependencies": {}
 }

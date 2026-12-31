@@ -10,8 +10,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon.svg">
-<title>密钥管家 · 移动端 API-Key 管理</title>
-<link rel="stylesheet" href="app.css?v=20261229a">
+<title>密钥管家 · 移动端 API-Key 与 CC-Switch 管理</title>
+<link rel="stylesheet" href="app.css?v=20261229b">
 </head>
 <body>
 <div id="bg" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div>
@@ -28,10 +28,12 @@
   <main id="main">
     <div id="pager">
       <section class="page" id="pgKeys"></section>
-      <section class="page" id="pgDash"></section>
+      <section class="page" id="pgMcp"></section>
+      <section class="page" id="pgPrompt"></section>
       <section class="page" id="pgLogs"></section>
     </div>
     <div id="detail" hidden></div>
+    <div id="dashView" hidden></div>
   </main>
 </div>
 
@@ -41,9 +43,13 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8.2" cy="14.5" r="3.8"/><path d="M11.2 12.2L20 3.4M16.4 7l2.4 2.4M14.2 9.2l2.2 2.2"/></svg>
     <span>密钥</span>
   </button>
-  <button class="tab" data-tab="dash" aria-selected="false">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="12" width="4" height="8" rx="1.6"/><rect x="10" y="7" width="4" height="13" rx="1.6"/><rect x="16" y="4" width="4" height="16" rx="1.6"/></svg>
-    <span>仪表盘</span>
+  <button class="tab" data-tab="mcp" aria-selected="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2.5v6M15 2.5v6M6 8.5h12v3.2a6 6 0 0 1-12 0z"/><path d="M12 17.7V21.5"/></svg>
+    <span>MCP</span>
+  </button>
+  <button class="tab" data-tab="prompt" aria-selected="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 17.5l6-6-6-6"/><path d="M12.5 19.5h7"/></svg>
+    <span>提示词</span>
   </button>
   <button class="tab" data-tab="logs" aria-selected="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
@@ -63,6 +69,6 @@
 <div id="errbar"></div>
 <input type="file" id="importFile" accept=".json,application/json" hidden>
 
-<script src="app.js?v=20261229a"></script>
+<script src="app.js?v=20261229b"></script>
 </body>
 </html>
